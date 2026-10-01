@@ -10,12 +10,18 @@ export interface ToolExecuteContext {
 
 export function createWriteExistingFileGuard(
   readSet: Set<string>,
-  options?: WriteGuardOptions
+  options?: WriteGuardOptions & { workspaceRoot?: string }
 ) {
+  const root = options?.workspaceRoot || process.cwd();
+
+  function resolvePath(p: string): string {
+    return path.isAbsolute(p) ? path.resolve(p) : path.resolve(root, p);
+  }
+
   return {
     trackRead(filePath: string) {
       if (!filePath) return;
-      const resolved = path.resolve(filePath);
+      const resolved = resolvePath(filePath);
       readSet.add(resolved);
     },
 
@@ -31,7 +37,7 @@ export function createWriteExistingFileGuard(
       if (isReadTool) {
         const filePath = context.args?.filePath || context.args?.path;
         if (filePath && typeof filePath === "string") {
-          const resolved = path.resolve(filePath);
+          const resolved = resolvePath(filePath);
           readSet.add(resolved);
         }
       }
@@ -39,8 +45,7 @@ export function createWriteExistingFileGuard(
       if (isWriteTool) {
         const filePath = context.args?.filePath || context.args?.path;
         if (filePath && typeof filePath === "string") {
-          const resolved = path.resolve(filePath);
-
+          const resolved = resolvePath(filePath);
           // Check if allowed or blocked paths from options if needed, but primary check is file existence and readSet.
           if (options?.blockedPaths) {
             for (const blocked of options.blockedPaths) {
@@ -68,7 +73,7 @@ export function createWriteExistingFileGuard(
           const exists = fs.existsSync(resolved);
           if (exists && !readSet.has(resolved)) {
             throw new GuardViolationError(
-              `Safety Violation: Cannot overwrite or edit existing file without reading it first: ${filePath}`
+              `Safety Violation: You must call Read before modifying existing file: ${filePath}`
             );
           }
         }
@@ -81,7 +86,7 @@ export function createWriteExistingFileGuard(
       if (isReadTool) {
         const filePath = context.args?.filePath || context.args?.path;
         if (filePath && typeof filePath === "string") {
-          const resolved = path.resolve(filePath);
+          const resolved = resolvePath(filePath);
           readSet.add(resolved);
         }
       }

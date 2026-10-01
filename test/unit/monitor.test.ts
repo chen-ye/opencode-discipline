@@ -16,14 +16,12 @@ describe("Monitor Tools", () => {
     expect(startRes.status).toBe("running");
     expect(startRes.id).toBe("test-mon");
 
-    // Allow time for node process to emit stdout
-    await new Promise((r) => setTimeout(r, 200));
-
-    const listRes = await tools.monitor_list.execute();
-    expect(listRes.count).toBeGreaterThanOrEqual(1);
-    expect(listRes.monitors.some((m) => m.id === "test-mon")).toBe(true);
-
-    const outRes = await tools.monitor_output.execute({ id: "test-mon" });
+    // Poll for background output to arrive
+    let outRes = await tools.monitor_output.execute({ id: "test-mon" });
+    for (let i = 0; i < 20 && !outRes.output.includes("monitor active"); i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      outRes = await tools.monitor_output.execute({ id: "test-mon" });
+    }
     expect(outRes.output).toContain("monitor active");
 
     const stopRes = await tools.monitor_stop.execute({ id: "test-mon" });

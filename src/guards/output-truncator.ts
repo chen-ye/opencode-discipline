@@ -48,27 +48,30 @@ export function createToolOutputTruncator(maxBytes: number = DEFAULT_MAX_BYTES, 
       return value.map((item) => truncateValue(item));
     }
     if (value !== null && typeof value === "object") {
-      // If object has content/output properties, truncate them or clone and truncate common text fields
-      const cloned: Record<string, any> = {};
       for (const [k, v] of Object.entries(value)) {
-        if (k === "content" || k === "output" || k === "text" || typeof v === "string") {
-          cloned[k] = truncateValue(v);
-        } else {
-          cloned[k] = v;
+        if (k === "content" || k === "output" || k === "text" || typeof v === "string" || Array.isArray(v)) {
+          try {
+            value[k] = truncateValue(v);
+          } catch {}
         }
       }
-      return cloned;
+      return value;
     }
     return value;
   }
 
   return {
+    truncateString,
+    truncateValue,
     afterToolExecute(context: ToolExecuteContext) {
       if (options && options.enabled === false) {
         return;
       }
       if (context.result !== undefined) {
         context.result = truncateValue(context.result);
+      }
+      if ((context as any).output !== undefined) {
+        (context as any).output = truncateValue((context as any).output);
       }
     },
   };

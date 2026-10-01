@@ -2,9 +2,8 @@ import * as fs from "fs"
 import * as path from "path"
 import * as os from "os"
 import * as crypto from "crypto"
-import { execSync } from "child_process"
+import { execSync, spawn } from "child_process"
 import {
-  createOpencodeServer,
   createOpencodeClient,
   type OpencodeClient,
 } from "@opencode-ai/sdk"
@@ -75,8 +74,8 @@ export class RealOpenCodeHarness {
       this.workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-discipline-e2e-"))
       this.isTemporaryWorkspace = true
     }
-
     this.savedEnv = {
+      PATH: process.env.PATH,
       OPENCODE_SERVER_PASSWORD: process.env.OPENCODE_SERVER_PASSWORD,
       OPENCODE_CONFIG_CONTENT: process.env.OPENCODE_CONFIG_CONTENT,
       XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
@@ -105,6 +104,11 @@ export class RealOpenCodeHarness {
       // Non-fatal if git is already initialized
     }
 
+    const localNodeModules = path.resolve(process.cwd(), "node_modules")
+    try {
+      fs.symlinkSync(localNodeModules, path.join(this.workspaceDir, "node_modules"), "dir")
+    } catch {}
+
     const allocatedPort =
       options?.serverPort ??
       (await (async () => {
@@ -116,31 +120,28 @@ export class RealOpenCodeHarness {
     this.serverPort = allocatedPort
     this.url = `http://127.0.0.1:${allocatedPort}`
 
-    const pluginPath = path.resolve(process.cwd(), "src/index.ts")
+    const pluginDir = path.resolve(process.cwd())
     const pluginConfig = {
       serverUrl: this.url,
       ...options?.pluginConfig,
     }
-    const pluginEntry = [[pluginPath, pluginConfig]]
     const opencodeConfig = {
-      plugin: pluginEntry,
-      plugins: [pluginPath, { package: pluginPath, options: pluginConfig }],
-      db: ":memory:",
-      model: "mock-provider/mock-model",
+      plugin: [[pluginDir, pluginConfig]],
+      plugins: [pluginDir, { package: pluginDir, options: pluginConfig }],
+      model: "openai/gpt-4o",
       permission: {
-        "*": "ask",
+        "*": "allow",
       },
       provider: {
-        "mock-provider": {
+        openai: {
           npm: "@ai-sdk/openai-compatible",
-          name: "Mock Provider",
           options: {
             baseURL: `${this.mockProvider.url}/v1`,
-            apiKey: "mock-api-key",
+            apiKey: "sk-mock-key-12345",
           },
           models: {
-            "mock-model": {
-              name: "Mock Model",
+            "gpt-4o": {
+              name: "GPT-4o",
             },
           },
         },
@@ -148,6 +149,9 @@ export class RealOpenCodeHarness {
       ...options?.opencodeConfig,
     }
 
+    const localBinDir = path.resolve(process.cwd(), "node_modules/.bin")
+    process.env.PATH = `${localBinDir}:${process.env.PATH}`
+    process.env.NODE_PATH = localNodeModules
     process.env.OPENCODE_SERVER_PASSWORD = this.serverPassword
     process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify(opencodeConfig)
     process.env.XDG_CONFIG_HOME = path.join(this.workspaceDir, ".config")
@@ -155,17 +159,64 @@ export class RealOpenCodeHarness {
     process.env.XDG_STATE_HOME = path.join(this.workspaceDir, ".local", "state")
     process.env.XDG_CACHE_HOME = path.join(this.workspaceDir, ".cache")
 
-    this.server = await createOpencodeServer({
-      port: allocatedPort,
-      config: opencodeConfig as any,
-      timeout: options?.timeout ?? 20000,
+    fs.writeFileSync(
+      path.join(this.workspaceDir, "opencode.json"),
+      JSON.stringify(opencodeConfig, null, 2),
+      "utf8"
+    )
+    const binary = path.resolve(process.cwd(), "node_modules/.bin/opencode")
+    const serverTimeout = options?.timeout ?? 20000
+    const serverProc = spawn(binary, ["serve", "--hostname=127.0.0.1", `--port=${allocatedPort}`], {
+      cwd: this.workspaceDir,
+      env: {
+        ...process.env,
+        OPENCODE_SERVER_PASSWORD: this.serverPassword,
+        OPENCODE_CONFIG_CONTENT: JSON.stringify(opencodeConfig),
+        XDG_CONFIG_HOME: path.join(this.workspaceDir, ".config"),
+        XDG_DATA_HOME: path.join(this.workspaceDir, ".local", "share"),
+        XDG_STATE_HOME: path.join(this.workspaceDir, ".local", "state"),
+        XDG_CACHE_HOME: path.join(this.workspaceDir, ".cache"),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
     })
-    this.url = this.server.url
-    try {
-      const urlObj = new URL(this.server.url)
-      this.serverPort = parseInt(urlObj.port, 10)
-      this.serverPid = this.findServerPid(this.serverPort)
-    } catch {}
+    if (process.env.OPENCODE_PRINT_LOGS === "1") {
+      serverProc.stdout?.pipe(process.stdout);
+      serverProc.stderr?.pipe(process.stderr);
+    }
+
+    const serverUrl = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        try { serverProc.kill("SIGTERM"); } catch {}
+        reject(new Error(`Timeout waiting for OpenCode server to start after ${serverTimeout}ms`))
+      }, serverTimeout)
+
+      let output = ""
+      serverProc.stdout?.on("data", (chunk: Buffer) => {
+        output += chunk.toString("utf8")
+        const match = output.match(/listening on\s+(https?:\/\/[^\s]+)/)
+        if (match) {
+          clearTimeout(timer)
+          resolve(match[1])
+        }
+      })
+      serverProc.stderr?.on("data", (chunk: Buffer) => {
+        output += chunk.toString("utf8")
+      })
+      serverProc.on("exit", (code) => {
+        clearTimeout(timer)
+        reject(new Error(`OpenCode server exited with code ${code}. Output:\n${output}`))
+      })
+    })
+
+    this.server = {
+      url: serverUrl,
+      close() {
+        try { serverProc.kill("SIGTERM"); } catch {}
+      }
+    }
+    this.url = serverUrl
+    this.serverPort = allocatedPort
+    this.serverPid = serverProc.pid
 
     this.client = createOpencodeClient({
       baseUrl: this.server.url,
@@ -176,12 +227,21 @@ export class RealOpenCodeHarness {
     })
   }
 
-  public async createSession(options?: { title?: string }): Promise<any> {
-    const res = await this.client.session.create({
-      body: { title: options?.title || "Test Session" },
-      query: { directory: this.workspaceDir },
+  public async createSession(options?: { title?: string; model?: any; agent?: string }): Promise<any> {
+    const res = await fetch(`${this.url}/api/session`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: this.authHeader,
+      },
+      body: JSON.stringify({
+        title: options?.title || "Test Session",
+        model: options?.model || { providerID: "openai", id: "gpt-4o" },
+        agent: options?.agent,
+      }),
     })
-    return res.data ?? res
+    const json = await res.json()
+    return json.data ?? json
   }
 
   public async promptSession(
@@ -192,15 +252,27 @@ export class RealOpenCodeHarness {
       model?: { providerID: string; modelID: string }
     }
   ): Promise<any> {
-    return await this.client.session.prompt({
-      path: { id: sessionID },
-      query: { directory: this.workspaceDir },
-      body: {
-        parts: [{ type: "text", text: userText }],
+    const res = await fetch(`${this.url}/api/session/${sessionID}/prompt`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: this.authHeader,
+      },
+      body: JSON.stringify({
+        text: userText,
         agent: options?.agent,
         model: options?.model,
-      },
+      }),
     })
+    return await res.json()
+  }
+
+  public async getSessionMessages(sessionID: string): Promise<any[]> {
+    const res = await fetch(`${this.url}/api/session/${sessionID}/message`, {
+      headers: { Authorization: this.authHeader },
+    })
+    const json = await res.json()
+    return json.data ?? (Array.isArray(json) ? json : [])
   }
 
   public findServerPid(port: number): number | undefined {

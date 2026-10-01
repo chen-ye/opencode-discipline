@@ -47,11 +47,19 @@ export { createDelegateTaskTool, DEFAULT_CATEGORY_MODELS } from "./tools/delegat
 
 export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
   const readSet = new Set<string>();
-  const workspaceRoot = (ctx as any).directory || process.cwd();
+  const workspaceRoot =
+    (ctx as any).location?.directory ||
+    (ctx as any).directory ||
+    (ctx as any).worktree ||
+    (ctx as any).options?.directory ||
+    process.cwd();
 
   const writeGuard = createWriteExistingFileGuard(
     readSet,
-    config.writeGuardEnabled !== undefined ? { enabled: config.writeGuardEnabled } : undefined
+    {
+      ...(config.writeGuardEnabled !== undefined ? { enabled: config.writeGuardEnabled } : {}),
+      workspaceRoot,
+    }
   );
   const outputTruncator = createToolOutputTruncator(
     config.outputTruncatorLimit ?? 50_000,
@@ -77,6 +85,57 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
     client: (ctx as any).client,
   });
 
+  if ((ctx as any).tool && typeof (ctx as any).tool.hook === "function") {
+    await (ctx as any).tool.hook("execute.before", async (event: any) => {
+      const merged = {
+        tool: event.tool,
+        sessionID: event.sessionID,
+        agent: event.agent,
+        args: event.input || event.args,
+      };
+      writeGuard.beforeToolExecute(merged);
+      prometheusGuard.beforeToolExecute(merged);
+      const warning = toolUsageGuard.beforeToolExecute(merged);
+      if (warning && event) {
+        event.warning = warning.warning;
+      }
+    });
+
+    await (ctx as any).tool.hook("execute.after", async (event: any) => {
+      const args = event.input || event.args || {};
+      const target = {
+        tool: event.tool,
+        sessionID: event.sessionID,
+        agent: event.agent,
+        args,
+        output: event.result || event.output,
+        result: event.result || event.output,
+      };
+      writeGuard.afterToolExecute(target);
+      outputTruncator.afterToolExecute(target);
+      toolUsageGuard.afterToolExecute(target);
+      jsonErrorRecovery.afterToolExecute(target);
+      await directoryReadmeInjector.afterToolExecute(target, workspaceRoot);
+
+      if (event.result) {
+        outputTruncator.afterToolExecute(event.result);
+        if (event.result.output) {
+          outputTruncator.afterToolExecute(event.result.output);
+          if (typeof event.result.output.content === "string") {
+            event.result.output.content = outputTruncator.truncateString(event.result.output.content);
+          }
+        }
+        if (Array.isArray(event.result.content)) {
+          for (const item of event.result.content) {
+            if (item && typeof item.text === "string") {
+              item.text = outputTruncator.truncateString(item.text);
+            }
+          }
+        }
+      }
+    });
+  }
+
   // Register tools if agent/tool hook is available
   if ((ctx as any).agent && typeof (ctx as any).agent.tool === "function") {
     await (ctx as any).agent.tool(async () => ({
@@ -96,23 +155,28 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
     }
 
     if (typeof aisdk["tool.execute.before"] === "function") {
-      await aisdk["tool.execute.before"](async (input: any) => {
-        writeGuard.beforeToolExecute(input);
-        prometheusGuard.beforeToolExecute(input);
-        const warning = toolUsageGuard.beforeToolExecute(input);
-        if (warning && input) {
-          (input as any).warning = warning.warning;
+      await aisdk["tool.execute.before"](async (input: any, output: any) => {
+        const merged = Object.assign({}, input, output);
+        writeGuard.beforeToolExecute(merged);
+        prometheusGuard.beforeToolExecute(merged);
+        const warning = toolUsageGuard.beforeToolExecute(merged);
+        if (warning && output) {
+          output.warning = warning.warning;
         }
       });
     }
 
     if (typeof aisdk["tool.execute.after"] === "function") {
-      await aisdk["tool.execute.after"](async (input: any) => {
-        writeGuard.afterToolExecute(input);
-        outputTruncator.afterToolExecute(input);
-        toolUsageGuard.afterToolExecute(input);
-        jsonErrorRecovery.afterToolExecute(input);
-        await directoryReadmeInjector.afterToolExecute(input, workspaceRoot);
+      await aisdk["tool.execute.after"](async (input: any, output: any) => {
+        const target = Object.assign({}, input, output);
+        writeGuard.afterToolExecute(target);
+        outputTruncator.afterToolExecute(target);
+        toolUsageGuard.afterToolExecute(target);
+        jsonErrorRecovery.afterToolExecute(target);
+        await directoryReadmeInjector.afterToolExecute(target, workspaceRoot);
+        if (output && typeof target.output === "string") {
+          output.output = target.output;
+        }
       });
     }
     if (typeof aisdk["chat.message"] === "function") {
@@ -155,7 +219,10 @@ export async function server(input: any, options: any = {}) {
 
   const writeGuard = createWriteExistingFileGuard(
     readSet,
-    config.writeGuardEnabled !== undefined ? { enabled: config.writeGuardEnabled } : undefined
+    {
+      ...(config.writeGuardEnabled !== undefined ? { enabled: config.writeGuardEnabled } : {}),
+      workspaceRoot,
+    }
   );
   const outputTruncator = createToolOutputTruncator(
     config.outputTruncatorLimit ?? 50_000,
@@ -191,20 +258,25 @@ export async function server(input: any, options: any = {}) {
         outputData.description = TODOWRITE_SCHEMA_DESCRIPTION;
       }
     },
-    async "tool.execute.before"(inputData: any) {
-      writeGuard.beforeToolExecute(inputData);
-      prometheusGuard.beforeToolExecute(inputData);
-      const warning = toolUsageGuard.beforeToolExecute(inputData);
-      if (warning && inputData) {
-        inputData.warning = warning.warning;
+    async "tool.execute.before"(inputData: any, outputData: any) {
+      const merged = Object.assign({}, inputData, outputData);
+      writeGuard.beforeToolExecute(merged);
+      prometheusGuard.beforeToolExecute(merged);
+      const warning = toolUsageGuard.beforeToolExecute(merged);
+      if (warning && outputData) {
+        outputData.warning = warning.warning;
       }
     },
-    async "tool.execute.after"(inputData: any) {
-      writeGuard.afterToolExecute(inputData);
-      outputTruncator.afterToolExecute(inputData);
-      toolUsageGuard.afterToolExecute(inputData);
-      jsonErrorRecovery.afterToolExecute(inputData);
-      await directoryReadmeInjector.afterToolExecute(inputData, workspaceRoot);
+    async "tool.execute.after"(inputData: any, outputData: any) {
+      const target = Object.assign({}, inputData, outputData);
+      writeGuard.afterToolExecute(target);
+      outputTruncator.afterToolExecute(target);
+      toolUsageGuard.afterToolExecute(target);
+      jsonErrorRecovery.afterToolExecute(target);
+      await directoryReadmeInjector.afterToolExecute(target, workspaceRoot);
+      if (outputData && typeof target.output === "string") {
+        outputData.output = target.output;
+      }
     },
     async "chat.message"(_inputData: any, outputData: any) {
       intentGate.chatMessage(outputData);
@@ -227,11 +299,14 @@ export async function server(input: any, options: any = {}) {
   };
 }
 
-export const plugin = define({
-  id: "opencode-discipline",
-  setup: async (ctx: PluginContext) => {
-    await setup(ctx, (ctx as any).options as PluginConfig);
-  },
-});
+export const plugin = Object.assign(
+  define({
+    id: "opencode-discipline",
+    setup: async (ctx: PluginContext) => {
+      await setup(ctx, (ctx as any).options as PluginConfig);
+    },
+  }),
+  { server }
+);
 
 export default plugin;

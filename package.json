@@ -2,6 +2,7 @@
   "name": "opencode-discipline",
   "version": "0.1.0",
   "type": "module",
+  "main": "./src/index.ts",
   "scripts": {
     "test": "bun test",
     "typecheck": "bun x tsc --noEmit",
@@ -14,6 +15,9 @@
     "README.md"
   ],
   "devDependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.62",
+    "@opencode/cli": "2.0.21",
+    "@opencode/cli-linux-x64": "2.0.21",
     "@types/node": "^22.20.2",
     "bun-types": "latest",
     "oxlint": "^1.86.0",

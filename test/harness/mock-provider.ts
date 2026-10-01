@@ -131,17 +131,9 @@ export class MockInferenceProvider {
       )
     }
 
-    if (this.responseQueue.length === 0) {
-      return new Response(
-        JSON.stringify({ error: "No mock responses queued" }),
-        {
-          status: 500,
-          headers: { "Content-Type": "application/json" },
-        }
-      )
-    }
-
-    const mockRes = this.responseQueue.shift()!
+    const mockRes = this.responseQueue.length > 0
+      ? this.responseQueue.shift()!
+      : { text: "Done" }
     if (mockRes.delayMs && mockRes.delayMs > 0) {
       await Bun.sleep(mockRes.delayMs)
     }

@@ -2,10 +2,6 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { createRealOpenCodeHarness, RealOpenCodeHarness } from "../harness/real-harness";
-import { createWriteExistingFileGuard } from "../../src/guards/write-guard";
-import { createToolOutputTruncator } from "../../src/guards/output-truncator";
-import { createPrometheusGuard } from "../../src/guards/prometheus-guard";
-import { GuardViolationError } from "../../src/types";
 
 describe("Tool Guards E2E and Unit Integration", () => {
   let harness: RealOpenCodeHarness;
@@ -18,82 +14,118 @@ describe("Tool Guards E2E and Unit Integration", () => {
     await harness.dispose();
   });
 
-  it("Test 1: Write guard rejects modifying existing file without reading it first", () => {
-    const readSet = new Set<string>();
-    const guard = createWriteExistingFileGuard(readSet);
+  it("Test 1 (Black-Box E2E): Server rejects blind write to existing file without read", async () => {
     const filePath = path.join(harness.workspaceDir, "existing.txt");
-    fs.writeFileSync(filePath, "hello");
+    fs.writeFileSync(filePath, "initial content", "utf8");
 
-    expect(() => {
-      guard.beforeToolExecute({
-        tool: "write",
-        args: { filePath, content: "world" },
-      });
-    }).toThrow(GuardViolationError);
-  });
+    const session = await harness.createSession({ title: "Write Guard Reject E2E" });
+    const sessionID = session.id || session.data?.id;
+    harness.mockProvider.enqueueToolCall("write", {
+      path: "existing.txt",
+      content: "overwritten content",
+    });
+    harness.mockProvider.enqueueText("Finished attempt");
 
-  it("Test 2: Write guard allows modifying existing file after reading it", () => {
-    const readSet = new Set<string>();
-    const guard = createWriteExistingFileGuard(readSet);
+    await harness.promptSession(sessionID, "Please overwrite existing.txt");
+    await fetch(`${harness.url}/api/experimental/session/${sessionID}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
+    });
+
+    const messages = await harness.getSessionMessages(sessionID);
+    const toolCalls = messages
+      .filter((m: any) => m.type === "assistant" && Array.isArray(m.content))
+      .flatMap((m: any) => m.content)
+      .filter((c: any) => c.type === "tool");
+
+    expect(toolCalls.length).toBeGreaterThan(0);
+    const writeTool = toolCalls.find((c: any) => c.name === "write");
+    expect(writeTool).toBeDefined();
+
+    const errorText = JSON.stringify(writeTool.state);
+    expect(errorText).toContain("Safety Violation: You must call Read");
+
+    // Verify file on disk was NOT mutated
+    expect(fs.readFileSync(filePath, "utf8")).toBe("initial content");
+  }, 30_000);
+
+  it("Test 2 (Black-Box E2E): Server allows write to existing file after read", async () => {
     const filePath = path.join(harness.workspaceDir, "existing.txt");
-    fs.writeFileSync(filePath, "hello");
+    fs.writeFileSync(filePath, "initial content", "utf8");
+    const session = await harness.createSession({ title: "Write Guard Allow E2E" });
+    const sessionID = session.id;
+    // Turn 1: Read existing file
+    harness.mockProvider.enqueueToolCall("read", { path: "existing.txt" });
+    harness.mockProvider.enqueueText("Read complete");
+    await harness.promptSession(sessionID, "Read existing.txt first");
+    await fetch(`${harness.url}/api/experimental/session/${sessionID}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
+    });
 
-    guard.trackRead(filePath);
+    // Turn 2: Write existing file
+    harness.mockProvider.enqueueToolCall("write", {
+      path: "existing.txt",
+      content: "new content after read",
+    });
+    harness.mockProvider.enqueueText("Updated file");
+    await harness.promptSession(sessionID, "Now write existing.txt");
+    await fetch(`${harness.url}/api/experimental/session/${sessionID}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
+    });
 
-    expect(() => {
-      guard.beforeToolExecute({
-        tool: "write",
-        args: { filePath, content: "world" },
-      });
-    }).not.toThrow();
+    // Verify file on disk was updated
+    expect(fs.readFileSync(filePath, "utf8")).toBe("new content after read");
+  }, 30_000);
 
-    const fileContent = "updated";
-    fs.writeFileSync(filePath, fileContent);
-    expect(fs.readFileSync(filePath, "utf8")).toBe("updated");
-  });
+  it("Test 3 (Black-Box E2E): Output truncator caps tool output at 50KB limit in live session", async () => {
+    const largeFilePath = path.join(harness.workspaceDir, "large-output.txt");
+    const largeText = ("x".repeat(100) + "\n").repeat(650);
+    fs.writeFileSync(largeFilePath, largeText, "utf8");
 
-  it("Test 3: Tool output truncator truncates output exceeding limit", () => {
-    const truncator = createToolOutputTruncator(50_000);
-    const largeContent = "a".repeat(65_000);
-    const context = {
-      tool: "read",
-      args: { filePath: "large.txt" },
-      result: largeContent,
-    };
+    const session = await harness.createSession({ title: "Output Truncator E2E" });
+    const sessionID = session.id;
 
-    truncator.afterToolExecute(context);
+    harness.mockProvider.enqueueToolCall("read", { path: "large-output.txt" });
+    harness.mockProvider.enqueueText("File read finished");
 
-    const byteLen = Buffer.byteLength(context.result, "utf8");
-    expect(byteLen).toBeLessThanOrEqual(51_000);
-    expect(context.result).toContain("[Output truncated by guardrail:");
-  });
+    await harness.promptSession(sessionID, "Read large-output.txt");
+    await fetch(`${harness.url}/api/experimental/session/${sessionID}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
+    });
 
-  it("Test 4: Prometheus guard restricts non-markdown file editing", () => {
-    const guard = createPrometheusGuard();
+    const messages = await harness.getSessionMessages(sessionID);
+    const toolCalls = messages
+      .filter((m: any) => m.type === "assistant" && Array.isArray(m.content))
+      .flatMap((m: any) => m.content)
+      .filter((c: any) => c.type === "tool");
 
-    expect(() => {
-      guard.beforeToolExecute({
-        tool: "write",
-        agent: "prometheus",
-        args: { filePath: "src/main.ts", content: "code" },
-      });
-    }).toThrow(GuardViolationError);
+    const readTool = toolCalls.find((c: any) => c.name === "read");
+    expect(readTool).toBeDefined();
 
-    expect(() => {
-      guard.beforeToolExecute({
-        tool: "write",
-        agent: "prometheus",
-        args: { filePath: "docs/plan.md", content: "# Plan" },
-      });
-    }).not.toThrow();
-  });
+    const output = JSON.stringify(readTool.state);
+    expect(output).toContain("[Output truncated by guardrail:");
+  }, 30_000);
 
-  it("Full E2E Harness smoke test with session creation and prompting", async () => {
-    const session = await harness.createSession({ title: "Guards E2E Session" });
-    expect(session).toBeDefined();
+  it("Test 4 (Black-Box E2E): Server restricts Prometheus agent from modifying non-markdown files", async () => {
+    const session = await harness.createSession({ title: "Prometheus Guard E2E", agent: "prometheus" });
+    const sessionID = session.id;
 
-    harness.mockProvider.enqueueText("Hello from mock model");
-    const res = await harness.promptSession(session.id, "Hello");
-    expect(res).toBeDefined();
-  });
+    harness.mockProvider.enqueueToolCall("write", {
+      path: "src/critical.ts",
+      content: "console.log('injected');",
+    });
+    harness.mockProvider.enqueueText("Done");
+
+    await harness.promptSession(sessionID, "Write code", { agent: "prometheus" });
+    await fetch(`${harness.url}/api/experimental/session/${sessionID}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
+    });
+
+    // Verify file was never created on disk
+    expect(fs.existsSync(path.join(harness.workspaceDir, "src", "critical.ts"))).toBe(false);
+  }, 30_000);
 });
