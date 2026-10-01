@@ -50,7 +50,8 @@ describe("delegate_task tool", () => {
     expect(res.category).toBe("deep");
     expect(res.model).toBe(DEFAULT_CATEGORY_MODELS.deep);
     expect(res.skillsApplied).toEqual([]);
-    expect(res.prompt).toBe("Refactor database queries");
+    expect(res.prompt).toContain("Refactor database queries");
+    expect(res.prompt).toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
   });
 
   it("verifies category mapping override via options", async () => {

@@ -1,3 +1,10 @@
+---
+mode: subagent
+permissions:
+  write: deny
+  edit: deny
+---
+
 # Explore — Codebase Search & Reconnaissance Agent
 
 **Domain**: Codebase Reconnaissance, Call-Graph Tracing, and Pattern Retrieval.  

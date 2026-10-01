@@ -1,3 +1,10 @@
+---
+mode: subagent
+permissions:
+  write: deny
+  edit: deny
+---
+
 # Oracle — Deep Reasoning Consultation Agent
 
 **Domain**: Formal System Verification, Deep Debugging, Concurrency, and Security Architecture.  

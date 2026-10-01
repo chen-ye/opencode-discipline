@@ -26,6 +26,11 @@ describe("Unified OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
     expect(srv).toBeDefined();
     expect(srv.tool).toBeDefined();
     expect(srv.tool.delegate_task).toBeDefined();
+    expect(srv.tool.monitor_start).toBeDefined();
+    expect(srv.tool.monitor_stop).toBeDefined();
+    expect(srv.tool.monitor_list).toBeDefined();
+    expect(srv.tool.monitor_output).toBeDefined();
+    expect(typeof srv["tool.definition"]).toBe("function");
     expect(typeof srv["tool.execute.before"]).toBe("function");
     expect(typeof srv["tool.execute.after"]).toBe("function");
     expect(typeof srv["chat.message"]).toBe("function");

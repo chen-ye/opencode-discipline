@@ -3,11 +3,25 @@ import type { PluginContext } from "@opencode-ai/plugin/v2/promise";
 import { createWriteExistingFileGuard } from "./guards/write-guard.js";
 import { createToolOutputTruncator } from "./guards/output-truncator.js";
 import { createPrometheusGuard } from "./guards/prometheus-guard.js";
+import { createToolUsageGuard } from "./guards/tool-usage-guard.js";
+import { createJsonErrorRecovery } from "./guards/json-error-recovery.js";
 import { createIntentGate } from "./transforms/intent-gate.js";
 import { createCompactionPreserver } from "./transforms/compaction.js";
 import { createBoulderContinuation } from "./continuation/boulder.js";
 import { createDelegateTaskTool } from "./tools/delegate-task.js";
+import { createMonitorTools } from "./tools/monitor.js";
 import type { PluginConfig } from "./types.js";
+
+export const TODOWRITE_SCHEMA_DESCRIPTION = `
+Each todo item MUST encode four elements: WHERE, WHY, HOW, and EXPECTED RESULT.
+Format: "[WHERE] [HOW] to [WHY] - expect [RESULT]"
+GOOD:
+- "src/utils/validation.ts: Add validateEmail() for input sanitization - returns boolean"
+- "validation.test.ts: Add test for missing @ sign - expect validateEmail('foo') to return false"
+BAD:
+- "Implement email validation"
+- "Add dark mode"
+`;
 
 export type {
   AgentCategory,
@@ -52,26 +66,41 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
   const boulderContinuation = createBoulderContinuation(
     config.boulderContinuationEnabled !== undefined ? { enabled: config.boulderContinuationEnabled } : undefined
   );
+  const toolUsageGuard = createToolUsageGuard();
+  const jsonErrorRecovery = createJsonErrorRecovery();
+  const monitorTools = createMonitorTools({ workspaceRoot });
   const delegateTaskTool = createDelegateTaskTool({
     ...(config.categoryModels ? { categoryModels: config.categoryModels } : {}),
     workspaceRoot,
     client: (ctx as any).client,
   });
 
-  // Register delegate_task tool if agent/tool hook is available
+  // Register tools if agent/tool hook is available
   if ((ctx as any).agent && typeof (ctx as any).agent.tool === "function") {
     await (ctx as any).agent.tool(async () => ({
       delegate_task: delegateTaskTool,
+      ...monitorTools,
     }));
   }
-
   // Register hooks if available on ctx.aisdk
   const aisdk = (ctx as any).aisdk;
   if (aisdk) {
+    if (typeof aisdk["tool.definition"] === "function") {
+      await aisdk["tool.definition"](async (input: any, output: any) => {
+        if (input.toolID === "todowrite") {
+          output.description = TODOWRITE_SCHEMA_DESCRIPTION;
+        }
+      });
+    }
+
     if (typeof aisdk["tool.execute.before"] === "function") {
       await aisdk["tool.execute.before"](async (input: any) => {
         writeGuard.beforeToolExecute(input);
         prometheusGuard.beforeToolExecute(input);
+        const warning = toolUsageGuard.beforeToolExecute(input);
+        if (warning && input) {
+          (input as any).warning = warning.warning;
+        }
       });
     }
 
@@ -79,9 +108,10 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
       await aisdk["tool.execute.after"](async (input: any) => {
         writeGuard.afterToolExecute(input);
         outputTruncator.afterToolExecute(input);
+        toolUsageGuard.afterToolExecute(input);
+        jsonErrorRecovery.afterToolExecute(input);
       });
     }
-
     if (typeof aisdk["chat.message"] === "function") {
       await aisdk["chat.message"](async (_input: any, output: any) => {
         intentGate.chatMessage(output);
@@ -138,6 +168,9 @@ export async function server(input: any, options: any = {}) {
   const boulderContinuation = createBoulderContinuation(
     config.boulderContinuationEnabled !== undefined ? { enabled: config.boulderContinuationEnabled } : undefined
   );
+  const toolUsageGuard = createToolUsageGuard();
+  const jsonErrorRecovery = createJsonErrorRecovery();
+  const monitorTools = createMonitorTools({ workspaceRoot });
   const delegateTaskTool = createDelegateTaskTool({
     ...(config.categoryModels ? { categoryModels: config.categoryModels } : {}),
     workspaceRoot,
@@ -147,14 +180,26 @@ export async function server(input: any, options: any = {}) {
   return {
     tool: {
       delegate_task: delegateTaskTool,
+      ...monitorTools,
+    },
+    async "tool.definition"(inputData: any, outputData: any) {
+      if (inputData.toolID === "todowrite") {
+        outputData.description = TODOWRITE_SCHEMA_DESCRIPTION;
+      }
     },
     async "tool.execute.before"(inputData: any) {
       writeGuard.beforeToolExecute(inputData);
       prometheusGuard.beforeToolExecute(inputData);
+      const warning = toolUsageGuard.beforeToolExecute(inputData);
+      if (warning && inputData) {
+        inputData.warning = warning.warning;
+      }
     },
     async "tool.execute.after"(inputData: any) {
       writeGuard.afterToolExecute(inputData);
       outputTruncator.afterToolExecute(inputData);
+      toolUsageGuard.afterToolExecute(inputData);
+      jsonErrorRecovery.afterToolExecute(inputData);
     },
     async "chat.message"(_inputData: any, outputData: any) {
       intentGate.chatMessage(outputData);

@@ -103,17 +103,31 @@ export function createDelegateTaskTool(options?: DelegateTaskOptions) {
         finalPrompt = skillContents.join("\n\n") + "\n\n" + finalPrompt;
       }
 
+      const notepadDirective = `[SUBAGENT NOTEPAD DIRECTIVE]\nPersist all key architectural decisions, discovered patterns, and blocker issues into the workspace notepad:\n- .omo/notepads/learnings.md\n- .omo/notepads/decisions.md\n- .omo/notepads/issues.md\nAppend entries only. Never overwrite historical records.\n\n`;
+
+      if (!finalPrompt.includes("[SUBAGENT NOTEPAD DIRECTIVE]")) {
+        finalPrompt = notepadDirective + finalPrompt;
+      }
+
       let delegationResult: any = null;
+      let childSessionId: string | undefined = undefined;
       if (client && typeof client.createSession === "function") {
         try {
           const session = await client.createSession({ model });
-          if (session && typeof session.prompt === "function") {
-            delegationResult = await session.prompt(finalPrompt);
+          if (session) {
+            childSessionId = session.id;
+            if (typeof session.prompt === "function") {
+              delegationResult = await session.prompt(finalPrompt);
+            }
           }
         } catch (err) {
           console.warn("[delegate_task] Client session creation/prompt failed:", err);
         }
       }
+
+      const continuePrompt = childSessionId
+        ? `delegate_task(category="${category}", prompt="...") (session: ${childSessionId})`
+        : `delegate_task(category="${category}", prompt="...")`;
 
       return {
         category,
@@ -121,6 +135,8 @@ export function createDelegateTaskTool(options?: DelegateTaskOptions) {
         prompt: finalPrompt,
         skillsApplied,
         result: delegationResult,
+        sessionId: childSessionId,
+        continueWith: `to continue: ${continuePrompt}`,
       };
     },
   };
