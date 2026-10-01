@@ -119,7 +119,7 @@ export class RealOpenCodeHarness {
     const pluginPath = path.resolve(process.cwd(), "src/index.ts")
     const pluginConfig = {
       serverUrl: this.url,
-      ...(options?.pluginConfig || {}),
+      ...options?.pluginConfig,
     }
     const pluginEntry = [[pluginPath, pluginConfig]]
     const opencodeConfig = {
@@ -144,7 +144,7 @@ export class RealOpenCodeHarness {
           },
         },
       },
-      ...(options?.opencodeConfig || {}),
+      ...options?.opencodeConfig,
     }
 
     process.env.OPENCODE_SERVER_PASSWORD = this.serverPassword

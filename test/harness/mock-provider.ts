@@ -1,4 +1,3 @@
-import { Server } from "bun"
 
 export interface MockResponse {
   text?: string

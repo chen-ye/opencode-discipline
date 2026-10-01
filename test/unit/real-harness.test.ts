@@ -2,7 +2,7 @@ import { describe, it, expect } from "bun:test"
 import * as fs from "fs"
 import * as path from "path"
 import * as os from "os"
-import { RealOpenCodeHarness, createRealOpenCodeHarness } from "../harness/real-harness"
+import { createRealOpenCodeHarness } from "../harness/real-harness"
 
 describe("RealOpenCodeHarness", () => {
   it("#given a request to spin up RealOpenCodeHarness #when initialized #then boots server, connects client, and isolates XDG", async () => {
