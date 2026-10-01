@@ -48,6 +48,12 @@ export interface IntentGateOptions {
   keywords?: string[];
 }
 
+export interface SessionCompactingEvent {
+  sessionID: string;
+  system?: string;
+  [key: string]: any;
+}
+
 export interface BoulderContinuationOptions {
   enabled?: boolean;
   stateDir?: string;
