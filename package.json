@@ -14,7 +14,13 @@
     "README.md"
   ],
   "devDependencies": {
+    "@types/node": "^22.20.2",
     "bun-types": "latest",
+    "oxlint": "^1.86.0",
     "typescript": "latest"
+  },
+  "dependencies": {
+    "@opencode-ai/plugin": "1.18.31",
+    "@opencode-ai/sdk": "1.18.31"
   }
 }
