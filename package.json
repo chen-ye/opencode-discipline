@@ -5,7 +5,7 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "bun x tsc --noEmit",
-    "lint": "oxlint"
+    "lint": "bun x oxlint"
   },
   "files": [
     "dist",
