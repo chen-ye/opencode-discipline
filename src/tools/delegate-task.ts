@@ -50,7 +50,7 @@ export function resolveSkillMarkdown(skillName: string, workspaceRoot: string = 
 export function createDelegateTaskTool(options?: DelegateTaskOptions) {
   const categoryModels: CategoryModelMap = {
     ...DEFAULT_CATEGORY_MODELS,
-    ...(options?.categoryModels || {}),
+    ...options?.categoryModels,
   };
   const workspaceRoot = options?.workspaceRoot || process.cwd();
   const client = options?.client;

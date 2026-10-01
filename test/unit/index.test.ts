@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "bun:test";
+import { describe, it, expect } from "bun:test";
 import { plugin, server, setup } from "../../src/index";
 
 describe("Unified OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {

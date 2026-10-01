@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import { define } from "@opencode-ai/plugin/v2/promise";
 import type { PluginContext } from "@opencode-ai/plugin/v2/promise";
 import { createWriteExistingFileGuard } from "./guards/write-guard.js";
@@ -8,7 +7,7 @@ import { createIntentGate } from "./transforms/intent-gate.js";
 import { createCompactionPreserver } from "./transforms/compaction.js";
 import { createBoulderContinuation } from "./continuation/boulder.js";
 import { createDelegateTaskTool } from "./tools/delegate-task.js";
-import type { PluginConfig, CategoryModelMap } from "./types.js";
+import type { PluginConfig } from "./types.js";
 
 export type {
   AgentCategory,
