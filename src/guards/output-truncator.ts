@@ -1,5 +1,5 @@
-import { type OutputTruncatorOptions } from "../types";
-import { type ToolExecuteContext } from "./write-guard";
+import type { OutputTruncatorOptions } from "../types.js";
+import { type ToolExecuteContext } from "./write-guard.js";
 
 const DEFAULT_MAX_BYTES = 50_000;
 const TRUNCATION_NOTICE = "\n\n[Output truncated by guardrail: 50KB limit exceeded]";

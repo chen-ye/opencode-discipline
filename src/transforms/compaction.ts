@@ -1,4 +1,4 @@
-import { type SessionCompactingEvent } from "../types";
+import { type SessionCompactingEvent } from "../types.js";
 
 export const COMPACTION_DIRECTIVE =
   "[CRITICAL POST-COMPACTION DIRECTIVE: Maintain todo discipline, continue execution of incomplete plan tasks, verify every step, and do not stop prematurely]";

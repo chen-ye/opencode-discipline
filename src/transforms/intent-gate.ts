@@ -1,4 +1,4 @@
-import { type IntentGateOptions } from "../types";
+import { type IntentGateOptions } from "../types.js";
 
 const DEFAULT_ULTRAWORK_DIRECTIVE = `[SYSTEM DIRECTIVE: ULTRAWORK MODE ACTIVE]
 You are operating in ULTRAWORK mode. Execute the task with rigorous discipline:
@@ -19,7 +19,7 @@ export function createIntentGate(options?: IntentGateOptions) {
   const keywords = options?.keywords || ["ultrawork", "ulw"];
   
   // Build regex for keywords with word boundaries case-insensitively
-  const escapedKeywords = keywords.map(kw => kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const escapedKeywords = keywords.map((kw: string) => kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const pattern = new RegExp(`\\b(${escapedKeywords.join("|")})\\b`, "i");
 
   function extractAndTransform(text: string): string {

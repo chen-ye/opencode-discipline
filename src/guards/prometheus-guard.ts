@@ -1,5 +1,5 @@
-import { GuardViolationError, type PrometheusRestrictionOptions } from "../types";
-import type { ToolExecuteContext } from "./write-guard";
+import { GuardViolationError, type PrometheusRestrictionOptions } from "../types.js";
+import type { ToolExecuteContext } from "./write-guard.js";
 
 export interface PrometheusGuardContext extends ToolExecuteContext {
   agent?: string;
@@ -36,12 +36,11 @@ export function createPrometheusGuard(options?: PrometheusRestrictionOptions) {
       const isPrometheus = typeof agentVal === "string" && agentVal.toLowerCase() === "prometheus";
 
       if (isPrometheus) {
-        const filePath = context.args?.filePath || context.args?.path;
-        if (filePath && typeof filePath === "string") {
+      const filePath = (context.args?.filePath || context.args?.path) as string | undefined;
+      if (filePath && typeof filePath === "string") {
           const lowerPath = filePath.toLowerCase();
           const allowedExtensions = options?.allowedExtensions || [".md", ".markdown"];
-          const endsWithAllowed = allowedExtensions.some(ext => lowerPath.endsWith(ext.toLowerCase()));
-
+          const endsWithAllowed = allowedExtensions.some((ext: string) => lowerPath.endsWith(ext.toLowerCase()));
           if (!endsWithAllowed) {
             throw new GuardViolationError(
               "Safety Violation: Prometheus is strictly restricted to drafting markdown (*.md) plans"
