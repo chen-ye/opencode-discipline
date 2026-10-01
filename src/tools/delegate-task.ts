@@ -1,0 +1,127 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { CategoryModelMap, AgentCategory } from "../types.js";
+
+export const DEFAULT_CATEGORY_MODELS: CategoryModelMap = {
+  quick: "anthropic/claude-3-5-haiku",
+  deep: "anthropic/claude-3-5-sonnet",
+  ultrabrain: "anthropic/claude-3-opus",
+  visual: "anthropic/claude-3-5-sonnet",
+  "unspecified-low": "anthropic/claude-3-5-haiku",
+  "unspecified-high": "anthropic/claude-3-5-sonnet",
+  artistry: "anthropic/claude-3-opus",
+};
+
+export interface DelegateTaskOptions {
+  categoryModels?: CategoryModelMap;
+  workspaceRoot?: string;
+  client?: any;
+}
+
+export interface DelegateTaskArgs {
+  category: AgentCategory | string;
+  prompt: string;
+  skills?: string[];
+  description?: string;
+}
+
+export function resolveSkillMarkdown(skillName: string, workspaceRoot: string = process.cwd()): string | null {
+  const agentsPath = path.join(workspaceRoot, ".agents", "skills", skillName, "SKILL.md");
+  if (fs.existsSync(agentsPath)) {
+    try {
+      return fs.readFileSync(agentsPath, "utf8");
+    } catch {
+      // ignore read error
+    }
+  }
+
+  const opencodePath = path.join(workspaceRoot, ".opencode", "skills", skillName, "SKILL.md");
+  if (fs.existsSync(opencodePath)) {
+    try {
+      return fs.readFileSync(opencodePath, "utf8");
+    } catch {
+      // ignore read error
+    }
+  }
+
+  return null;
+}
+
+export function createDelegateTaskTool(options?: DelegateTaskOptions) {
+  const categoryModels: CategoryModelMap = {
+    ...DEFAULT_CATEGORY_MODELS,
+    ...(options?.categoryModels || {}),
+  };
+  const workspaceRoot = options?.workspaceRoot || process.cwd();
+  const client = options?.client;
+
+  return {
+    description: "Delegate a task to a specified category with model resolution and skill inclusion",
+    parameters: {
+      type: "object",
+      properties: {
+        category: {
+          type: "string",
+          description: "Execution category (e.g., quick, deep, ultrabrain, visual)",
+        },
+        prompt: {
+          type: "string",
+          description: "Task prompt instruction",
+        },
+        skills: {
+          type: "array",
+          items: { type: "string" },
+          description: "List of skills to resolve and inject",
+        },
+        description: {
+          type: "string",
+          description: "Optional task description",
+        },
+      },
+      required: ["category", "prompt"],
+    },
+    async execute(args: DelegateTaskArgs) {
+      const category = (args.category || "quick") as AgentCategory;
+      const model = categoryModels[category] || categoryModels["quick"] || "anthropic/claude-3-5-haiku";
+
+      const skills = args.skills || [];
+      const skillsApplied: string[] = [];
+      const skillContents: string[] = [];
+
+      for (const skillName of skills) {
+        const content = resolveSkillMarkdown(skillName, workspaceRoot);
+        if (content !== null) {
+          skillsApplied.push(skillName);
+          skillContents.push(`[SKILL: ${skillName}]\n${content}`);
+        } else {
+          console.warn(`[delegate_task] Skill not found, omitting: ${skillName}`);
+        }
+      }
+
+      let finalPrompt = args.prompt;
+      if (skillContents.length > 0) {
+        finalPrompt = skillContents.join("\n\n") + "\n\n" + finalPrompt;
+      }
+
+      let delegationResult: any = null;
+      if (client && typeof client.createSession === "function") {
+        try {
+          const session = await client.createSession({ model });
+          if (session && typeof session.prompt === "function") {
+            delegationResult = await session.prompt(finalPrompt);
+          }
+        } catch (err) {
+          console.warn("[delegate_task] Client session creation/prompt failed:", err);
+        }
+      }
+
+      return {
+        category,
+        model,
+        prompt: finalPrompt,
+        skillsApplied,
+        result: delegationResult,
+      };
+    },
+  };
+}
