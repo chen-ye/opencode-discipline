@@ -10,6 +10,7 @@ import { createCompactionPreserver } from "./transforms/compaction.js";
 import { createBoulderContinuation } from "./continuation/boulder.js";
 import { createDelegateTaskTool } from "./tools/delegate-task.js";
 import { createMonitorTools } from "./tools/monitor.js";
+import { createDirectoryReadmeInjector } from "./guards/directory-readme-injector.js";
 import type { PluginConfig } from "./types.js";
 
 export const TODOWRITE_SCHEMA_DESCRIPTION = `
@@ -68,6 +69,7 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
   );
   const toolUsageGuard = createToolUsageGuard();
   const jsonErrorRecovery = createJsonErrorRecovery();
+  const directoryReadmeInjector = createDirectoryReadmeInjector({ workspaceRoot });
   const monitorTools = createMonitorTools({ workspaceRoot });
   const delegateTaskTool = createDelegateTaskTool({
     ...(config.categoryModels ? { categoryModels: config.categoryModels } : {}),
@@ -110,6 +112,7 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
         outputTruncator.afterToolExecute(input);
         toolUsageGuard.afterToolExecute(input);
         jsonErrorRecovery.afterToolExecute(input);
+        await directoryReadmeInjector.afterToolExecute(input, workspaceRoot);
       });
     }
     if (typeof aisdk["chat.message"] === "function") {
@@ -170,6 +173,7 @@ export async function server(input: any, options: any = {}) {
   );
   const toolUsageGuard = createToolUsageGuard();
   const jsonErrorRecovery = createJsonErrorRecovery();
+  const directoryReadmeInjector = createDirectoryReadmeInjector({ workspaceRoot });
   const monitorTools = createMonitorTools({ workspaceRoot });
   const delegateTaskTool = createDelegateTaskTool({
     ...(config.categoryModels ? { categoryModels: config.categoryModels } : {}),
@@ -200,6 +204,7 @@ export async function server(input: any, options: any = {}) {
       outputTruncator.afterToolExecute(inputData);
       toolUsageGuard.afterToolExecute(inputData);
       jsonErrorRecovery.afterToolExecute(inputData);
+      await directoryReadmeInjector.afterToolExecute(inputData, workspaceRoot);
     },
     async "chat.message"(_inputData: any, outputData: any) {
       intentGate.chatMessage(outputData);

@@ -124,6 +124,7 @@ export class RealOpenCodeHarness {
     const pluginEntry = [[pluginPath, pluginConfig]]
     const opencodeConfig = {
       plugin: pluginEntry,
+      plugins: [pluginPath, { package: pluginPath, options: pluginConfig }],
       db: ":memory:",
       model: "mock-provider/mock-model",
       permission: {
@@ -176,10 +177,11 @@ export class RealOpenCodeHarness {
   }
 
   public async createSession(options?: { title?: string }): Promise<any> {
-    return await this.client.session.create({
+    const res = await this.client.session.create({
       body: { title: options?.title || "Test Session" },
       query: { directory: this.workspaceDir },
     })
+    return res.data ?? res
   }
 
   public async promptSession(

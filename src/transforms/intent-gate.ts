@@ -90,10 +90,17 @@ export function createIntentGate(options?: IntentGateOptions) {
   return {
     enabled,
     pattern,
-    chatMessage(context: { message?: string; [key: string]: unknown }) {
+    chatMessage(context: { message?: unknown; parts?: unknown[]; [key: string]: unknown }) {
       if (!enabled) return;
       if (context && typeof context.message === "string") {
         context.message = extractAndTransform(context.message);
+      }
+      if (context && Array.isArray(context.parts)) {
+        for (const part of context.parts) {
+          if (part && typeof part === "object" && typeof (part as any).text === "string") {
+            (part as any).text = extractAndTransform((part as any).text);
+          }
+        }
       }
     },
     messagesTransform(messages: unknown) {
