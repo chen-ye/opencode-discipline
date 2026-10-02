@@ -1,5 +1,8 @@
 ---
+name: Oracle
+description: Read-only high-reasoning consultation specialist for deep debugging and architecture
 mode: subagent
+color: "#8b5cf6"
 permissions:
   write: deny
   edit: deny

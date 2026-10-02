@@ -1,5 +1,8 @@
 ---
+name: Prometheus
+description: Strategic planning and specification agent
 mode: primary
+color: "#f59e0b"
 ---
 
 # Prometheus — Strategic Planning & Specification Agent

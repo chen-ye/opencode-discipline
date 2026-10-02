@@ -1,3 +1,10 @@
+---
+name: Sisyphus
+description: Lead orchestrator for opencode-discipline
+mode: primary
+color: "#3b82f6"
+---
+
 # Sisyphus — Orchestrator & Execution Lead
 
 **Domain**: Software Engineering Architecture, Task Orchestration, and Automated Verification.  

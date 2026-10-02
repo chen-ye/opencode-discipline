@@ -4,6 +4,7 @@ import { createWriteExistingFileGuard } from "./guards/write-guard.js";
 import { createToolOutputTruncator } from "./guards/output-truncator.js";
 import { createPrometheusGuard } from "./guards/prometheus-guard.js";
 import { createToolUsageGuard } from "./guards/tool-usage-guard.js";
+import { createBashGuard } from "./guards/bash-guard.js";
 import { createJsonErrorRecovery } from "./guards/json-error-recovery.js";
 import { createIntentGate } from "./transforms/intent-gate.js";
 import { createCompactionPreserver } from "./transforms/compaction.js";
@@ -11,6 +12,7 @@ import { createBoulderContinuation } from "./continuation/boulder.js";
 import { createDelegateTaskTool } from "./tools/delegate-task.js";
 import { createMonitorTools } from "./tools/monitor.js";
 import { createDirectoryReadmeInjector } from "./guards/directory-readme-injector.js";
+import { loadBuiltinAgents } from "./agents/loader.js";
 import type { PluginConfig } from "./types.js";
 
 export const TODOWRITE_SCHEMA_DESCRIPTION = `
@@ -40,10 +42,13 @@ export type {
 export { createWriteExistingFileGuard } from "./guards/write-guard.js";
 export { createToolOutputTruncator } from "./guards/output-truncator.js";
 export { createPrometheusGuard } from "./guards/prometheus-guard.js";
+export { createBashGuard, transformCommand, evaluateCommandSegment, splitCommandSegments, tokenizeCommand } from "./guards/bash-guard.js";
 export { createIntentGate } from "./transforms/intent-gate.js";
 export { createCompactionPreserver } from "./transforms/compaction.js";
 export { createBoulderContinuation } from "./continuation/boulder.js";
 export { createDelegateTaskTool, DEFAULT_CATEGORY_MODELS } from "./tools/delegate-task.js";
+export { loadBuiltinAgents, parseAgentMarkdown } from "./agents/loader.js";
+export type { AgentDefinition, AgentPermissionRule } from "./agents/loader.js";
 
 export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
   const readSet = new Set<string>();
@@ -76,6 +81,9 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
     config.boulderContinuationEnabled !== undefined ? { enabled: config.boulderContinuationEnabled } : undefined
   );
   const toolUsageGuard = createToolUsageGuard();
+  const bashGuard = createBashGuard({
+    enabled: config.bashGuardEnabled !== undefined ? config.bashGuardEnabled : true,
+  });
   const jsonErrorRecovery = createJsonErrorRecovery();
   const directoryReadmeInjector = createDirectoryReadmeInjector({ workspaceRoot });
   const monitorTools = createMonitorTools({ workspaceRoot });
@@ -94,6 +102,14 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
         args: event.input || event.args,
       };
       writeGuard.beforeToolExecute(merged);
+      prometheusGuard.beforeToolExecute(merged);
+      bashGuard.beforeToolExecute(merged);
+      if (merged.args?.command && event.input?.command) {
+        event.input.command = merged.args.command;
+      }
+      if (merged.args?.command && event.args?.command) {
+        event.args.command = merged.args.command;
+      }
       prometheusGuard.beforeToolExecute(merged);
       const warning = toolUsageGuard.beforeToolExecute(merged);
       if (warning && event) {
@@ -136,6 +152,28 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
     });
   }
 
+  // Register agents via OpenCode 2 Agent transform hook
+  if ((ctx as any).agent && typeof (ctx as any).agent.transform === "function") {
+    const builtinAgents = await loadBuiltinAgents({ workspaceRoot });
+    await (ctx as any).agent.transform((editor: any) => {
+      for (const agent of builtinAgents) {
+        editor.update(agent.id, (draft: any) => {
+          draft.name = agent.name;
+          if (agent.description) draft.description = agent.description;
+          draft.mode = agent.mode;
+          draft.hidden = agent.hidden;
+          draft.system = agent.system;
+          if (agent.color) draft.color = agent.color;
+          if (agent.steps) draft.steps = agent.steps;
+          if (agent.model) draft.model = agent.model;
+          if (agent.permissions && agent.permissions.length > 0) {
+            draft.permissions = [...(draft.permissions || []), ...agent.permissions];
+          }
+        });
+      }
+    });
+  }
+
   // Register tools if agent/tool hook is available
   if ((ctx as any).agent && typeof (ctx as any).agent.tool === "function") {
     await (ctx as any).agent.tool(async () => ({
@@ -158,6 +196,11 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
       await aisdk["tool.execute.before"](async (input: any, output: any) => {
         const merged = Object.assign({}, input, output);
         writeGuard.beforeToolExecute(merged);
+        prometheusGuard.beforeToolExecute(merged);
+        bashGuard.beforeToolExecute(merged);
+        if (merged.args?.command && output?.args?.command) {
+          output.args.command = merged.args.command;
+        }
         prometheusGuard.beforeToolExecute(merged);
         const warning = toolUsageGuard.beforeToolExecute(merged);
         if (warning && output) {
@@ -239,6 +282,9 @@ export async function server(input: any, options: any = {}) {
     config.boulderContinuationEnabled !== undefined ? { enabled: config.boulderContinuationEnabled } : undefined
   );
   const toolUsageGuard = createToolUsageGuard();
+  const bashGuard = createBashGuard({
+    enabled: config.bashGuardEnabled !== undefined ? config.bashGuardEnabled : true,
+  });
   const jsonErrorRecovery = createJsonErrorRecovery();
   const directoryReadmeInjector = createDirectoryReadmeInjector({ workspaceRoot });
   const monitorTools = createMonitorTools({ workspaceRoot });
@@ -249,6 +295,24 @@ export async function server(input: any, options: any = {}) {
   });
 
   return {
+    async config(configData: any) {
+      if (configData) {
+        if (!configData.agent) configData.agent = {};
+        const builtinAgents = await loadBuiltinAgents({ workspaceRoot });
+        for (const agent of builtinAgents) {
+          configData.agent[agent.id] = {
+            name: agent.name,
+            description: agent.description,
+            mode: agent.mode,
+            hidden: agent.hidden,
+            prompt: agent.system,
+            ...(agent.color ? { color: agent.color } : {}),
+            ...(agent.steps ? { steps: agent.steps } : {}),
+            ...(agent.model ? { model: agent.model } : {}),
+          };
+        }
+      }
+    },
     tool: {
       delegate_task: delegateTaskTool,
       ...monitorTools,
@@ -262,6 +326,10 @@ export async function server(input: any, options: any = {}) {
       const merged = Object.assign({}, inputData, outputData);
       writeGuard.beforeToolExecute(merged);
       prometheusGuard.beforeToolExecute(merged);
+      bashGuard.beforeToolExecute(merged);
+      if (merged.args?.command && outputData?.args?.command) {
+        outputData.args.command = merged.args.command;
+      }
       const warning = toolUsageGuard.beforeToolExecute(merged);
       if (warning && outputData) {
         outputData.warning = warning.warning;

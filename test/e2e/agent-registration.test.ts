@@ -1,0 +1,119 @@
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { createRealOpenCodeHarness, RealOpenCodeHarness } from "../harness/real-harness";
+
+describe("Agent Registration Black-Box E2E Tests", () => {
+  let harness: RealOpenCodeHarness;
+
+  beforeEach(async () => {
+    harness = await createRealOpenCodeHarness();
+  });
+
+  afterEach(async () => {
+    await harness.dispose();
+  });
+
+  it("Test 1: Sisyphus is registered as primary agent and injects its orchestrator system prompt into live session", async () => {
+    const session = await harness.createSession({
+      agent: "sisyphus",
+      title: "Sisyphus E2E Session",
+    });
+    expect(session).toBeDefined();
+    expect(session.id).toBeDefined();
+
+    harness.mockProvider.enqueueText("Acknowledged task orchestration request");
+    await harness.promptSession(session.id, "Coordinate the implementation of the new feature");
+
+    await fetch(`${harness.url}/api/experimental/session/${session.id}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
+    });
+
+    const requests = harness.mockProvider.getRecordedRequests();
+    expect(requests.length).toBeGreaterThan(0);
+
+    const lastRequest = requests[requests.length - 1];
+    const messages = (lastRequest.body as any)?.messages || [];
+    const systemMessage = messages.find((m: any) => m.role === "system");
+
+    expect(systemMessage).toBeDefined();
+    expect(systemMessage.content).toContain("Sisyphus — Orchestrator & Execution Lead");
+    expect(systemMessage.content).toContain("Intent Gate");
+    expect(systemMessage.content).toContain("6-Section Delegation Prompt Contract");
+  }, 30_000);
+
+  it("Test 2: Prometheus is registered as primary agent and injects its strategic planning prompt into live session", async () => {
+    const session = await harness.createSession({
+      agent: "prometheus",
+      title: "Prometheus E2E Session",
+    });
+    expect(session).toBeDefined();
+    expect(session.id).toBeDefined();
+
+    harness.mockProvider.enqueueText("Formulating decision-complete specification");
+    await harness.promptSession(session.id, "Plan the architecture for the database migration");
+
+    await fetch(`${harness.url}/api/experimental/session/${session.id}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
+    });
+
+    const requests = harness.mockProvider.getRecordedRequests();
+    expect(requests.length).toBeGreaterThan(0);
+
+    const lastRequest = requests[requests.length - 1];
+    const messages = (lastRequest.body as any)?.messages || [];
+    const systemMessage = messages.find((m: any) => m.role === "system");
+
+    expect(systemMessage).toBeDefined();
+    expect(systemMessage.content).toContain("Prometheus — Strategic Planning & Specification Agent");
+    expect(systemMessage.content).toContain("The Markdown-Only Invariant");
+  }, 30_000);
+
+  it("Test 3: Explore and Oracle subagents are registered with their respective specialist prompts", async () => {
+    // 1. Explore subagent session
+    const exploreSession = await harness.createSession({
+      agent: "explore",
+      title: "Explore Subagent E2E",
+    });
+    expect(exploreSession).toBeDefined();
+
+    harness.mockProvider.enqueueText("Found relevant files");
+    await harness.promptSession(exploreSession.id, "Find all authentication middleware files");
+
+    await fetch(`${harness.url}/api/experimental/session/${exploreSession.id}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
+    });
+
+    const exploreRequests = harness.mockProvider.getRecordedRequests();
+    expect(exploreRequests.length).toBeGreaterThan(0);
+
+    const exploreSys = (exploreRequests[exploreRequests.length - 1].body as any)?.messages?.find(
+      (m: any) => m.role === "system"
+    );
+    expect(exploreSys).toBeDefined();
+    expect(exploreSys.content).toContain("Explore — Codebase Search & Reconnaissance Agent");
+
+    // 2. Oracle subagent session
+    const oracleSession = await harness.createSession({
+      agent: "oracle",
+      title: "Oracle Subagent E2E",
+    });
+    expect(oracleSession).toBeDefined();
+
+    harness.mockProvider.enqueueText("Analysis of architectural tradeoffs complete");
+    await harness.promptSession(oracleSession.id, "Analyze the race condition in the state machine");
+
+    await fetch(`${harness.url}/api/experimental/session/${oracleSession.id}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
+    });
+
+    const allRequests = harness.mockProvider.getRecordedRequests();
+    const oracleSys = (allRequests[allRequests.length - 1].body as any)?.messages?.find(
+      (m: any) => m.role === "system"
+    );
+    expect(oracleSys).toBeDefined();
+    expect(oracleSys.content).toContain("Oracle — Deep Reasoning Consultation Agent");
+  }, 30_000);
+});

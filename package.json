@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@opencode-ai/plugin": "1.18.31",
-    "@opencode-ai/sdk": "1.18.31"
+    "@opencode-ai/sdk": "1.18.31",
+    "gray-matter": "^4.0.3"
   }
 }

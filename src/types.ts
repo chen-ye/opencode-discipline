@@ -8,6 +8,7 @@ export interface PluginConfig {
   prometheusRestriction?: boolean;
   intentGateEnabled?: boolean;
   boulderContinuationEnabled?: boolean;
+  bashGuardEnabled?: boolean;
   categoryModels?: CategoryModelMap;
 }
 
