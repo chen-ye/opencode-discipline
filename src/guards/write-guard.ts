@@ -4,8 +4,9 @@ import { GuardViolationError, type WriteGuardOptions } from "../types.js";
 
 export interface ToolExecuteContext {
   tool: string;
-  args: Record<string, any>;
-  result?: any;
+  args: Record<string, unknown>;
+  result?: unknown;
+  output?: unknown;
 }
 
 export function createWriteExistingFileGuard(

@@ -97,8 +97,11 @@ export function createIntentGate(options?: IntentGateOptions) {
       }
       if (context && Array.isArray(context.parts)) {
         for (const part of context.parts) {
-          if (part && typeof part === "object" && typeof (part as any).text === "string") {
-            (part as any).text = extractAndTransform((part as any).text);
+          if (part && typeof part === "object" && "text" in part) {
+            const partObj = part as Record<string, unknown>;
+            if (typeof partObj.text === "string") {
+              partObj.text = extractAndTransform(partObj.text);
+            }
           }
         }
       }

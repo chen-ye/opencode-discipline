@@ -2,13 +2,13 @@ import { GuardViolationError, type PrometheusRestrictionOptions } from "../types
 import type { ToolExecuteContext } from "./write-guard.js";
 
 export interface PrometheusGuardContext extends ToolExecuteContext {
-  agent?: string;
-  agentName?: string;
+  agent?: string | undefined;
+  agentName?: string | undefined;
   context?: {
-    agent?: string;
-    agentName?: string;
+    agent?: string | undefined;
+    agentName?: string | undefined;
     [key: string]: unknown;
-  };
+  } | undefined;
   [key: string]: unknown;
 }
 

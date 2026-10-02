@@ -1,5 +1,8 @@
 import { define } from "@opencode-ai/plugin/v2/promise";
 import type { PluginContext } from "@opencode-ai/plugin/v2/promise";
+import type { Plugin, PluginInput, Hooks, Config as OpenCodeConfig, ToolDefinition } from "@opencode-ai/plugin";
+import type { Event as OpenCodeEvent } from "@opencode-ai/sdk";
+import type { OpenCodeV2Context, OpenCodeToolHookEvent, PluginConfig } from "./types.js";
 import { createWriteExistingFileGuard } from "./guards/write-guard.js";
 import { createToolOutputTruncator } from "./guards/output-truncator.js";
 import { createPrometheusGuard } from "./guards/prometheus-guard.js";
@@ -13,7 +16,6 @@ import { createDelegateTaskTool } from "./tools/delegate-task.js";
 import { createMonitorTools } from "./tools/monitor.js";
 import { createDirectoryReadmeInjector } from "./guards/directory-readme-injector.js";
 import { loadBuiltinAgents } from "./agents/loader.js";
-import type { PluginConfig } from "./types.js";
 
 export const TODOWRITE_SCHEMA_DESCRIPTION = `
 Each todo item MUST encode four elements: WHERE, WHY, HOW, and EXPECTED RESULT.
@@ -50,13 +52,14 @@ export { createDelegateTaskTool, DEFAULT_CATEGORY_MODELS } from "./tools/delegat
 export { loadBuiltinAgents, parseAgentMarkdown } from "./agents/loader.js";
 export type { AgentDefinition, AgentPermissionRule } from "./agents/loader.js";
 
-export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
+export async function setup(ctx: OpenCodeV2Context | PluginContext, config: PluginConfig = {}) {
   const readSet = new Set<string>();
+  const v2Ctx = ctx as OpenCodeV2Context;
   const workspaceRoot =
-    (ctx as any).location?.directory ||
-    (ctx as any).directory ||
-    (ctx as any).worktree ||
-    (ctx as any).options?.directory ||
+    v2Ctx.location?.directory ||
+    v2Ctx.directory ||
+    v2Ctx.worktree ||
+    (typeof v2Ctx.options?.directory === "string" ? v2Ctx.options.directory : undefined) ||
     process.cwd();
 
   const writeGuard = createWriteExistingFileGuard(
@@ -73,51 +76,36 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
   const prometheusGuard = createPrometheusGuard(
     config.prometheusRestriction !== undefined ? { enabled: config.prometheusRestriction } : undefined
   );
-  const intentGate = createIntentGate(
-    config.intentGateEnabled !== undefined ? { enabled: config.intentGateEnabled } : undefined
-  );
-  const compactionPreserver = createCompactionPreserver();
-  const boulderContinuation = createBoulderContinuation(
-    config.boulderContinuationEnabled !== undefined ? { enabled: config.boulderContinuationEnabled } : undefined
-  );
   const toolUsageGuard = createToolUsageGuard();
   const bashGuard = createBashGuard({
     enabled: config.bashGuardEnabled !== undefined ? config.bashGuardEnabled : true,
   });
   const jsonErrorRecovery = createJsonErrorRecovery();
   const directoryReadmeInjector = createDirectoryReadmeInjector({ workspaceRoot });
-  const monitorTools = createMonitorTools({ workspaceRoot });
-  const delegateTaskTool = createDelegateTaskTool({
-    ...(config.categoryModels ? { categoryModels: config.categoryModels } : {}),
-    workspaceRoot,
-    client: (ctx as any).client,
-  });
 
-  if ((ctx as any).tool && typeof (ctx as any).tool.hook === "function") {
-    await (ctx as any).tool.hook("execute.before", async (event: any) => {
+  if (v2Ctx.tool && typeof v2Ctx.tool.hook === "function") {
+    await v2Ctx.tool.hook("execute.before", async (event: OpenCodeToolHookEvent) => {
+      const args = (event.input || event.args || {}) as Record<string, unknown>;
       const merged = {
         tool: event.tool,
         sessionID: event.sessionID,
         agent: event.agent,
-        args: event.input || event.args,
+        args,
       };
       writeGuard.beforeToolExecute(merged);
       prometheusGuard.beforeToolExecute(merged);
       bashGuard.beforeToolExecute(merged);
-      if (merged.args?.command && event.input?.command) {
-        event.input.command = merged.args.command;
+      if (typeof args.command === "string") {
+        if (event.input) event.input.command = args.command;
+        if (event.args) event.args.command = args.command;
       }
-      if (merged.args?.command && event.args?.command) {
-        event.args.command = merged.args.command;
-      }
-      prometheusGuard.beforeToolExecute(merged);
       const warning = toolUsageGuard.beforeToolExecute(merged);
       if (warning && event) {
         event.warning = warning.warning;
       }
     });
 
-    await (ctx as any).tool.hook("execute.after", async (event: any) => {
+    await v2Ctx.tool.hook("execute.after", async (event: OpenCodeToolHookEvent) => {
       const args = event.input || event.args || {};
       const target = {
         tool: event.tool,
@@ -134,12 +122,8 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
       await directoryReadmeInjector.afterToolExecute(target, workspaceRoot);
 
       if (event.result) {
-        outputTruncator.afterToolExecute(event.result);
-        if (event.result.output) {
-          outputTruncator.afterToolExecute(event.result.output);
-          if (typeof event.result.output.content === "string") {
-            event.result.output.content = outputTruncator.truncateString(event.result.output.content);
-          }
+        if (event.result.output && typeof event.result.output.content === "string") {
+          event.result.output.content = outputTruncator.truncateString(event.result.output.content);
         }
         if (Array.isArray(event.result.content)) {
           for (const item of event.result.content) {
@@ -153,11 +137,11 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
   }
 
   // Register agents via OpenCode 2 Agent transform hook
-  if ((ctx as any).agent && typeof (ctx as any).agent.transform === "function") {
+  if (v2Ctx.agent && typeof v2Ctx.agent.transform === "function") {
     const builtinAgents = await loadBuiltinAgents({ workspaceRoot });
-    await (ctx as any).agent.transform((editor: any) => {
+    await v2Ctx.agent.transform((editor) => {
       for (const agent of builtinAgents) {
-        editor.update(agent.id, (draft: any) => {
+        (editor as unknown as { update: (id: string, fn: (draft: Record<string, unknown>) => void) => void }).update(agent.id, (draft) => {
           draft.name = agent.name;
           if (agent.description) draft.description = agent.description;
           draft.mode = agent.mode;
@@ -167,96 +151,17 @@ export async function setup(ctx: PluginContext, config: PluginConfig = {}) {
           if (agent.steps) draft.steps = agent.steps;
           if (agent.model) draft.model = agent.model;
           if (agent.permissions && agent.permissions.length > 0) {
-            draft.permissions = [...(draft.permissions || []), ...agent.permissions];
+            draft.permissions = [...((draft.permissions as unknown[]) || []), ...agent.permissions];
           }
         });
       }
     });
   }
-
-  // Register tools if agent/tool hook is available
-  if ((ctx as any).agent && typeof (ctx as any).agent.tool === "function") {
-    await (ctx as any).agent.tool(async () => ({
-      delegate_task: delegateTaskTool,
-      ...monitorTools,
-    }));
-  }
-  // Register hooks if available on ctx.aisdk
-  const aisdk = (ctx as any).aisdk;
-  if (aisdk) {
-    if (typeof aisdk["tool.definition"] === "function") {
-      await aisdk["tool.definition"](async (input: any, output: any) => {
-        if (input.toolID === "todowrite") {
-          output.description = TODOWRITE_SCHEMA_DESCRIPTION;
-        }
-      });
-    }
-
-    if (typeof aisdk["tool.execute.before"] === "function") {
-      await aisdk["tool.execute.before"](async (input: any, output: any) => {
-        const merged = Object.assign({}, input, output);
-        writeGuard.beforeToolExecute(merged);
-        prometheusGuard.beforeToolExecute(merged);
-        bashGuard.beforeToolExecute(merged);
-        if (merged.args?.command && output?.args?.command) {
-          output.args.command = merged.args.command;
-        }
-        prometheusGuard.beforeToolExecute(merged);
-        const warning = toolUsageGuard.beforeToolExecute(merged);
-        if (warning && output) {
-          output.warning = warning.warning;
-        }
-      });
-    }
-
-    if (typeof aisdk["tool.execute.after"] === "function") {
-      await aisdk["tool.execute.after"](async (input: any, output: any) => {
-        const target = Object.assign({}, input, output);
-        writeGuard.afterToolExecute(target);
-        outputTruncator.afterToolExecute(target);
-        toolUsageGuard.afterToolExecute(target);
-        jsonErrorRecovery.afterToolExecute(target);
-        await directoryReadmeInjector.afterToolExecute(target, workspaceRoot);
-        if (output && typeof target.output === "string") {
-          output.output = target.output;
-        }
-      });
-    }
-    if (typeof aisdk["chat.message"] === "function") {
-      await aisdk["chat.message"](async (_input: any, output: any) => {
-        intentGate.chatMessage(output);
-      });
-    }
-
-    if (typeof aisdk["experimental.chat.messages.transform"] === "function") {
-      await aisdk["experimental.chat.messages.transform"](async (_input: any, output: any) => {
-        if (output && output.messages) {
-          output.messages = intentGate.messagesTransform(output.messages);
-        }
-      });
-    }
-
-    if (typeof aisdk["experimental.session.compacting"] === "function") {
-      await aisdk["experimental.session.compacting"](async (_input: any, output: any) => {
-        compactionPreserver.onCompacting(output);
-      });
-    }
-
-    if (typeof aisdk.event === "function") {
-      await aisdk.event(async (input: any) => {
-        await boulderContinuation.onEvent(input, {
-          session: {
-            prompt: async (_text: string) => {}
-          }
-        });
-      });
-    }
-  }
 }
 
 // Dual server export for backward compatibility with v1 plugin modules
-export async function server(input: any, options: any = {}) {
-  const config: PluginConfig = options || {};
+export const server: Plugin = async (input: PluginInput, options = {}) => {
+  const config = (options || {}) as PluginConfig;
   const readSet = new Set<string>();
   const workspaceRoot = input?.worktree || input?.directory || process.cwd();
 
@@ -294,13 +199,13 @@ export async function server(input: any, options: any = {}) {
     client: input?.client,
   });
 
-  return {
-    async config(configData: any) {
+  const hooks: Hooks = {
+    async config(configData: OpenCodeConfig) {
       if (configData) {
         if (!configData.agent) configData.agent = {};
         const builtinAgents = await loadBuiltinAgents({ workspaceRoot });
         for (const agent of builtinAgents) {
-          configData.agent[agent.id] = {
+          (configData.agent as Record<string, unknown>)[agent.id] = {
             name: agent.name,
             description: agent.description,
             mode: agent.mode,
@@ -314,16 +219,21 @@ export async function server(input: any, options: any = {}) {
       }
     },
     tool: {
-      delegate_task: delegateTaskTool,
-      ...monitorTools,
+      delegate_task: delegateTaskTool as unknown as ToolDefinition,
+      ...(monitorTools as unknown as Record<string, ToolDefinition>),
     },
-    async "tool.definition"(inputData: any, outputData: any) {
+    async "tool.definition"(inputData, outputData) {
       if (inputData.toolID === "todowrite") {
         outputData.description = TODOWRITE_SCHEMA_DESCRIPTION;
       }
     },
-    async "tool.execute.before"(inputData: any, outputData: any) {
-      const merged = Object.assign({}, inputData, outputData);
+    async "tool.execute.before"(inputData, outputData) {
+      const merged = {
+        tool: inputData.tool,
+        sessionID: inputData.sessionID,
+        callID: inputData.callID,
+        args: (outputData.args || {}) as Record<string, unknown>,
+      };
       writeGuard.beforeToolExecute(merged);
       prometheusGuard.beforeToolExecute(merged);
       bashGuard.beforeToolExecute(merged);
@@ -332,46 +242,54 @@ export async function server(input: any, options: any = {}) {
       }
       const warning = toolUsageGuard.beforeToolExecute(merged);
       if (warning && outputData) {
-        outputData.warning = warning.warning;
+        (outputData as { warning?: string }).warning = warning.warning;
       }
     },
-    async "tool.execute.after"(inputData: any, outputData: any) {
-      const target = Object.assign({}, inputData, outputData);
+    async "tool.execute.after"(inputData, outputData) {
+      const target = {
+        tool: inputData.tool,
+        sessionID: inputData.sessionID,
+        callID: inputData.callID,
+        args: (inputData.args || {}) as Record<string, unknown>,
+        output: outputData.output,
+        result: outputData.output,
+      };
       writeGuard.afterToolExecute(target);
       outputTruncator.afterToolExecute(target);
       toolUsageGuard.afterToolExecute(target);
       jsonErrorRecovery.afterToolExecute(target);
       await directoryReadmeInjector.afterToolExecute(target, workspaceRoot);
-      if (outputData && typeof target.output === "string") {
+      if (typeof target.output === "string") {
         outputData.output = target.output;
       }
     },
-    async "chat.message"(_inputData: any, outputData: any) {
+    async "chat.message"(_inputData, outputData) {
       intentGate.chatMessage(outputData);
     },
-    async "experimental.chat.messages.transform"(_inputData: any, outputData: any) {
+    async "experimental.chat.messages.transform"(_inputData, outputData) {
       if (outputData && outputData.messages) {
-        outputData.messages = intentGate.messagesTransform(outputData.messages);
+        outputData.messages = intentGate.messagesTransform(outputData.messages) as typeof outputData.messages;
       }
     },
-    async "experimental.session.compacting"(_inputData: any, outputData: any) {
-      compactionPreserver.onCompacting(outputData);
+    async "experimental.session.compacting"(inputData, outputData) {
+      compactionPreserver.onCompacting({ sessionID: inputData.sessionID, ...outputData });
     },
-    async event(eventData: any) {
-      await boulderContinuation.onEvent(eventData, {
+    async event(eventData: { event: OpenCodeEvent }) {
+      await boulderContinuation.onEvent(eventData.event, {
         session: {
           prompt: async (_text: string) => {}
         }
       });
-    }
+    },
   };
-}
+  return hooks;
+};
 
 export const plugin = Object.assign(
   define({
     id: "opencode-discipline",
     setup: async (ctx: PluginContext) => {
-      await setup(ctx, (ctx as any).options as PluginConfig);
+      await setup(ctx, (ctx.options || {}) as PluginConfig);
     },
   }),
   { server }

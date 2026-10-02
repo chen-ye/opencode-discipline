@@ -1,9 +1,14 @@
+export interface BoulderTodoItem {
+  status?: string;
+  [key: string]: unknown;
+}
+
 export interface BoulderContinuationOptions {
   enabled?: boolean;
   debounceMs?: number;
   promptText?: string;
-  sessionPrompt?: (prompt: string) => Promise<any> | any;
-  getTodos?: (event: any) => Array<{ status?: string }> | undefined;
+  sessionPrompt?: (prompt: string) => Promise<unknown> | unknown;
+  getTodos?: (event: unknown) => Array<BoulderTodoItem> | undefined;
 }
 
 export const DEFAULT_BOULDER_PROMPT = "Continue working on the next incomplete todo item until all tasks are completed.";
@@ -17,14 +22,16 @@ export function createBoulderContinuation(options?: BoulderContinuationOptions) 
   let lastDispatchedAt = 0;
 
   return {
-    async onEvent(event: any, context?: { session?: { prompt?: (text: string) => Promise<any> | any } }) {
+    async onEvent(event: unknown, context?: { session?: { prompt?: (text: string) => Promise<unknown> | unknown } }) {
       if (!enabled) {
         return;
       }
 
-      if (!event || event.type !== "session.idle") {
+      if (!event || typeof event !== "object" || (event as Record<string, unknown>).type !== "session.idle") {
         return;
       }
+
+      const eventRecord = event as Record<string, unknown>;
 
       // Check single-flight lock
       if (inFlight) {
@@ -38,13 +45,14 @@ export function createBoulderContinuation(options?: BoulderContinuationOptions) 
       }
 
       // Inspect todos
-      let todos: Array<{ status?: string }> | undefined;
+      let todos: Array<BoulderTodoItem> | undefined;
       if (options?.getTodos) {
         todos = options.getTodos(event);
       } else {
-        todos = event.todos || event.session?.todos || event.state?.todos;
+        const sessionRecord = eventRecord.session as Record<string, unknown> | undefined;
+        const stateRecord = eventRecord.state as Record<string, unknown> | undefined;
+        todos = (eventRecord.todos || sessionRecord?.todos || stateRecord?.todos) as Array<BoulderTodoItem> | undefined;
       }
-
       if (!todos || !Array.isArray(todos)) {
         return;
       }

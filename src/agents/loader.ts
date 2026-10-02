@@ -73,11 +73,13 @@ export function parseAgentMarkdown(content: string, id: string): AgentDefinition
   // Normalize permissions to OpenCode 2 ruleset shape
   let permissions: AgentPermissionRule[] | undefined;
   if (Array.isArray(data.permissions)) {
-    permissions = data.permissions.map((p: any) => ({
-      action: String(p.action || "*"),
-      resource: String(p.resource || "*"),
-      effect: p.effect === "allow" || p.effect === "deny" || p.effect === "ask" ? p.effect : "allow",
-    }));
+    permissions = data.permissions.map((p) => {
+      const rec = (p && typeof p === "object" ? p : {}) as Record<string, unknown>;
+      const action = typeof rec.action === "string" ? rec.action : "*";
+      const resource = typeof rec.resource === "string" ? rec.resource : "*";
+      const effect = rec.effect === "allow" || rec.effect === "deny" || rec.effect === "ask" ? rec.effect : "allow";
+      return { action, resource, effect };
+    });
   } else if (data.permissions && typeof data.permissions === "object") {
     permissions = Object.entries(data.permissions as Record<string, unknown>).map(([action, effect]) => ({
       action,

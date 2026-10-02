@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { CategoryModelMap, AgentCategory } from "../types.js";
-
+import type { CategoryModelMap, AgentCategory, DelegateTaskArgs } from "../types.js";
+import type { OpencodeClient } from "@opencode-ai/sdk";
 export const DEFAULT_CATEGORY_MODELS: CategoryModelMap = {
   quick: "anthropic/claude-3-5-haiku",
   deep: "anthropic/claude-3-5-sonnet",
@@ -12,19 +12,26 @@ export const DEFAULT_CATEGORY_MODELS: CategoryModelMap = {
   artistry: "anthropic/claude-3-opus",
 };
 
-export interface DelegateTaskOptions {
-  categoryModels?: CategoryModelMap;
-  workspaceRoot?: string;
-  client?: any;
+export interface DelegateTaskClient {
+  createSession?: (payload: { model?: string; agent?: string; [key: string]: unknown }) => Promise<{
+    id?: string;
+    prompt?: (text: string) => Promise<unknown>;
+  }>;
+  session?: {
+    create?: (payload: { model?: string; agent?: string; [key: string]: unknown }) => Promise<{
+      id?: string;
+      prompt?: (text: string) => Promise<unknown>;
+    }>;
+  };
 }
 
-export interface DelegateTaskArgs {
-  category?: AgentCategory | string;
-  subagent_type?: string;
-  prompt: string;
-  skills?: string[];
-  description?: string;
+export interface DelegateTaskOptions {
+  categoryModels?: CategoryModelMap | undefined;
+  workspaceRoot?: string | undefined;
+  client?: OpencodeClient | DelegateTaskClient | undefined;
 }
+
+export type { DelegateTaskArgs } from "../types.js";
 
 export function resolveSkillMarkdown(skillName: string, workspaceRoot: string = process.cwd()): string | null {
   const agentsPath = path.join(workspaceRoot, ".agents", "skills", skillName, "SKILL.md");
@@ -117,15 +124,17 @@ export function createDelegateTaskTool(options?: DelegateTaskOptions) {
         finalPrompt = notepadDirective + finalPrompt;
       }
 
-      let delegationResult: any = null;
+      let delegationResult: unknown = null;
       let childSessionId: string | undefined = undefined;
-      if (client && typeof client.createSession === "function") {
+      const taskClient = client as DelegateTaskClient | undefined;
+      const createFn = taskClient?.createSession || taskClient?.session?.create;
+      if (typeof createFn === "function") {
         try {
-          const sessionPayload: Record<string, any> = {};
+          const sessionPayload: { model?: string; agent?: string } = {};
           if (model) sessionPayload.model = model;
           if (targetAgent) sessionPayload.agent = targetAgent;
-          const session = await client.createSession(sessionPayload);
-          if (session) {
+          const session = await createFn.call(taskClient?.session || taskClient, sessionPayload);
+          if (session && session.id) {
             childSessionId = session.id;
             if (typeof session.prompt === "function") {
               delegationResult = await session.prompt(finalPrompt);

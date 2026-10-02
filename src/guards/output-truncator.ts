@@ -40,7 +40,7 @@ export function createToolOutputTruncator(maxBytes: number = DEFAULT_MAX_BYTES, 
     return bestSlice + notice;
   }
 
-  function truncateValue(value: any): any {
+  function truncateValue(value: unknown): unknown {
     if (typeof value === "string") {
       return truncateString(value);
     }
@@ -48,14 +48,15 @@ export function createToolOutputTruncator(maxBytes: number = DEFAULT_MAX_BYTES, 
       return value.map((item) => truncateValue(item));
     }
     if (value !== null && typeof value === "object") {
-      for (const [k, v] of Object.entries(value)) {
+      const rec = value as Record<string, unknown>;
+      for (const [k, v] of Object.entries(rec)) {
         if (k === "content" || k === "output" || k === "text" || typeof v === "string" || Array.isArray(v)) {
           try {
-            value[k] = truncateValue(v);
+            rec[k] = truncateValue(v);
           } catch {}
         }
       }
-      return value;
+      return rec;
     }
     return value;
   }
@@ -70,8 +71,8 @@ export function createToolOutputTruncator(maxBytes: number = DEFAULT_MAX_BYTES, 
       if (context.result !== undefined) {
         context.result = truncateValue(context.result);
       }
-      if ((context as any).output !== undefined) {
-        (context as any).output = truncateValue((context as any).output);
+      if (context.output !== undefined) {
+        context.output = truncateValue(context.output);
       }
     },
   };
