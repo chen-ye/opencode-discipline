@@ -2,7 +2,7 @@
   "name": "opencode-discipline",
   "version": "0.1.0",
   "type": "module",
-  "main": "./src/index.ts",
+  "main": "./index.ts",
   "scripts": {
     "test": "bun test",
     "typecheck": "bun x tsc --noEmit",
