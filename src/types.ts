@@ -13,7 +13,8 @@ export interface PluginConfig {
 }
 
 export interface DelegateTaskArgs {
-  category: AgentCategory;
+  category?: AgentCategory | string;
+  subagent_type?: string;
   prompt: string;
   skills?: string[];
   description?: string;

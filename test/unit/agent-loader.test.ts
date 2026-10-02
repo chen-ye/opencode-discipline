@@ -60,7 +60,7 @@ Prompt body`;
 
   it("loads builtin agent markdown templates from templates/.agents", async () => {
     const agents = await loadBuiltinAgents();
-    expect(agents.length).toBeGreaterThanOrEqual(4);
+    expect(agents.length).toBeGreaterThanOrEqual(8);
 
     const sisyphus = agents.find((a) => a.id === "sisyphus");
     expect(sisyphus).toBeDefined();
@@ -90,6 +90,40 @@ Prompt body`;
     expect(oracle?.name).toBe("Oracle");
     expect(oracle?.mode).toBe("subagent");
     expect(oracle?.permissions).toEqual([
+      { action: "write", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "deny" },
+    ]);
+
+    const atlas = agents.find((a) => a.id === "atlas");
+    expect(atlas).toBeDefined();
+    expect(atlas?.name).toBe("Atlas");
+    expect(atlas?.mode).toBe("primary");
+    expect(atlas?.hidden).toBe(false);
+    expect(atlas?.system).toContain("Atlas — Master Orchestration");
+
+    const metis = agents.find((a) => a.id === "metis");
+    expect(metis).toBeDefined();
+    expect(metis?.name).toBe("Metis");
+    expect(metis?.mode).toBe("subagent");
+    expect(metis?.permissions).toEqual([
+      { action: "write", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "deny" },
+    ]);
+
+    const momus = agents.find((a) => a.id === "momus");
+    expect(momus).toBeDefined();
+    expect(momus?.name).toBe("Momus");
+    expect(momus?.mode).toBe("subagent");
+    expect(momus?.permissions).toEqual([
+      { action: "write", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "deny" },
+    ]);
+
+    const librarian = agents.find((a) => a.id === "librarian");
+    expect(librarian).toBeDefined();
+    expect(librarian?.name).toBe("Librarian");
+    expect(librarian?.mode).toBe("subagent");
+    expect(librarian?.permissions).toEqual([
       { action: "write", resource: "*", effect: "deny" },
       { action: "edit", resource: "*", effect: "deny" },
     ]);
@@ -137,6 +171,18 @@ describe("Agent Registration in OpenCode 2 (`setup`) and OpenCode 1 (`server`)",
     expect(updatedAgents.has("oracle")).toBe(true);
     const oracle = updatedAgents.get("oracle");
     expect(oracle.mode).toBe("subagent");
+
+    expect(updatedAgents.has("atlas")).toBe(true);
+    expect(updatedAgents.get("atlas").mode).toBe("primary");
+
+    expect(updatedAgents.has("metis")).toBe(true);
+    expect(updatedAgents.get("metis").mode).toBe("subagent");
+
+    expect(updatedAgents.has("momus")).toBe(true);
+    expect(updatedAgents.get("momus").mode).toBe("subagent");
+
+    expect(updatedAgents.has("librarian")).toBe(true);
+    expect(updatedAgents.get("librarian").mode).toBe("subagent");
   });
 
   it("registers builtin agents via config hook in OpenCode 1 server", async () => {
@@ -160,5 +206,17 @@ describe("Agent Registration in OpenCode 2 (`setup`) and OpenCode 1 (`server`)",
 
     expect(configData.agent.oracle).toBeDefined();
     expect(configData.agent.oracle.mode).toBe("subagent");
+
+    expect(configData.agent.atlas).toBeDefined();
+    expect(configData.agent.atlas.mode).toBe("primary");
+
+    expect(configData.agent.metis).toBeDefined();
+    expect(configData.agent.metis.mode).toBe("subagent");
+
+    expect(configData.agent.momus).toBeDefined();
+    expect(configData.agent.momus.mode).toBe("subagent");
+
+    expect(configData.agent.librarian).toBeDefined();
+    expect(configData.agent.librarian.mode).toBe("subagent");
   });
 });

@@ -70,4 +70,47 @@ describe("delegate_task tool", () => {
 
     expect(res.model).toBe("custom/fast-model");
   });
+
+  it("delegates to a specific subagent_type (e.g. metis, momus, librarian, oracle)", async () => {
+    let capturedSessionPayload: any = null;
+    const mockClient = {
+      createSession: async (payload: any) => {
+        capturedSessionPayload = payload;
+        return {
+          id: "ses_subagent_123",
+          prompt: async (text: string) => `Processed by ${payload.agent}: ${text.slice(0, 20)}`,
+        };
+      },
+    };
+
+    const tool = createDelegateTaskTool({
+      workspaceRoot: tmpDir,
+      client: mockClient,
+    });
+
+    const res = await tool.execute({
+      subagent_type: "metis",
+      prompt: "Identify hidden ambiguities in the auth plan",
+    });
+
+    expect(res.subagent_type).toBe("metis");
+    expect(res.sessionId).toBe("ses_subagent_123");
+    expect(res.continueWith).toContain('subagent_type="metis"');
+    expect(res.continueWith).toContain("ses_subagent_123");
+    expect(capturedSessionPayload).toBeDefined();
+    expect(capturedSessionPayload.agent).toBe("metis");
+    expect(res.result).toContain("Processed by metis");
+  });
+
+  it("delegates to librarian for external reference grep", async () => {
+    const tool = createDelegateTaskTool({ workspaceRoot: tmpDir });
+    const res = await tool.execute({
+      subagent_type: "librarian",
+      prompt: "Find React 19 documentation and migration patterns",
+    });
+
+    expect(res.subagent_type).toBe("librarian");
+    expect(res.continueWith).toContain('subagent_type="librarian"');
+    expect(res.prompt).toContain("Find React 19 documentation");
+  });
 });

@@ -19,7 +19,8 @@ export interface DelegateTaskOptions {
 }
 
 export interface DelegateTaskArgs {
-  category: AgentCategory | string;
+  category?: AgentCategory | string;
+  subagent_type?: string;
   prompt: string;
   skills?: string[];
   description?: string;
@@ -64,6 +65,10 @@ export function createDelegateTaskTool(options?: DelegateTaskOptions) {
           type: "string",
           description: "Execution category (e.g., quick, deep, ultrabrain, visual)",
         },
+        subagent_type: {
+          type: "string",
+          description: "Target subagent type (e.g., oracle, explore, metis, momus, librarian)",
+        },
         prompt: {
           type: "string",
           description: "Task prompt instruction",
@@ -78,11 +83,14 @@ export function createDelegateTaskTool(options?: DelegateTaskOptions) {
           description: "Optional task description",
         },
       },
-      required: ["category", "prompt"],
+      required: ["prompt"],
     },
     async execute(args: DelegateTaskArgs) {
-      const category = (args.category || "quick") as AgentCategory;
-      const model = categoryModels[category] || categoryModels["quick"] || "anthropic/claude-3-5-haiku";
+      const targetAgent = args.subagent_type || undefined;
+      const category = (args.category || (targetAgent ? undefined : "quick")) as AgentCategory | undefined;
+      const model = category
+        ? (categoryModels[category] || categoryModels["quick"] || "anthropic/claude-3-5-haiku")
+        : undefined;
 
       const skills = args.skills || [];
       const skillsApplied: string[] = [];
@@ -113,7 +121,10 @@ export function createDelegateTaskTool(options?: DelegateTaskOptions) {
       let childSessionId: string | undefined = undefined;
       if (client && typeof client.createSession === "function") {
         try {
-          const session = await client.createSession({ model });
+          const sessionPayload: Record<string, any> = {};
+          if (model) sessionPayload.model = model;
+          if (targetAgent) sessionPayload.agent = targetAgent;
+          const session = await client.createSession(sessionPayload);
           if (session) {
             childSessionId = session.id;
             if (typeof session.prompt === "function") {
@@ -125,12 +136,14 @@ export function createDelegateTaskTool(options?: DelegateTaskOptions) {
         }
       }
 
+      const targetLabel = targetAgent ? `subagent_type="${targetAgent}"` : `category="${category || "quick"}"`;
       const continuePrompt = childSessionId
-        ? `delegate_task(category="${category}", prompt="...") (session: ${childSessionId})`
-        : `delegate_task(category="${category}", prompt="...")`;
+        ? `delegate_task(${targetLabel}, prompt="...") (session: ${childSessionId})`
+        : `delegate_task(${targetLabel}, prompt="...")`;
 
       return {
         category,
+        subagent_type: targetAgent,
         model,
         prompt: finalPrompt,
         skillsApplied,
