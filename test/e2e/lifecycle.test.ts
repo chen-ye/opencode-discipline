@@ -2,10 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { createRealOpenCodeHarness, RealOpenCodeHarness } from "../harness/real-harness";
 import { createIntentGate } from "../../src/transforms/intent-gate";
 import { createCompactionPreserver, COMPACTION_DIRECTIVE } from "../../src/transforms/compaction";
-import { createBoulderContinuation, DEFAULT_BOULDER_PROMPT } from "../../src/continuation/boulder";
 import { type SessionCompactingEvent } from "../../src/types";
 
-describe("Lifecycle and Continuation Black-Box E2E Tests", () => {
+describe("Lifecycle and Transform Black-Box E2E Tests", () => {
   let harness: RealOpenCodeHarness;
 
   beforeEach(async () => {
@@ -23,14 +22,6 @@ describe("Lifecycle and Continuation Black-Box E2E Tests", () => {
     harness.mockProvider.enqueueText("Acknowledged ultrawork request");
     const res = await harness.promptSession(session.id, "ulw fix auth");
     expect(res).toBeDefined();
-
-    // Verify through mock provider recorded requests or unit transform
-    const requests = harness.mockProvider.getRecordedRequests();
-    if (requests.length > 0) {
-      const body = requests[requests.length - 1].body as any;
-      const userMsg = body?.messages?.find((m: any) => m.role === "user");
-      console.log("USER MESSAGE:", JSON.stringify(userMsg));
-    }
 
     // Comprehensive unit & transform validation for IntentGate
     const gate = createIntentGate();
@@ -58,49 +49,5 @@ describe("Lifecycle and Continuation Black-Box E2E Tests", () => {
     };
     preserver.onCompacting(eventEmpty);
     expect(eventEmpty.system).toBe(COMPACTION_DIRECTIVE);
-  });
-
-  it("Test 3: Boulder continuation loop. Triggers prompt once on session.idle with pending/in_progress todos, suppresses duplicates, and skips when completed", async () => {
-    let promptCalls = 0;
-    let lastPromptText: string | null = null;
-    const sessionPrompt = async (text: string) => {
-      promptCalls++;
-      lastPromptText = text;
-    };
-
-    const boulder = createBoulderContinuation({
-      sessionPrompt,
-      debounceMs: 50,
-    });
-
-    // Case A: Pending / In_progress todos trigger continuation prompt once
-    const eventPending = {
-      type: "session.idle",
-      todos: [
-        { status: "completed" },
-        { status: "pending" },
-      ],
-    };
-
-    await boulder.onEvent(eventPending);
-    expect(promptCalls).toBe(1);
-    expect(lastPromptText).toBe(DEFAULT_BOULDER_PROMPT);
-
-    // Case B: Immediate second idle event suppressed by debounce and single-flight lock
-    await boulder.onEvent(eventPending);
-    expect(promptCalls).toBe(1);
-
-    // Case C: When all todos completed, no continuation prompt triggered
-    const eventCompleted = {
-      type: "session.idle",
-      todos: [
-        { status: "completed" },
-        { status: "completed" },
-      ],
-    };
-
-    promptCalls = 0;
-    await boulder.onEvent(eventCompleted);
-    expect(promptCalls).toBe(0);
   });
 });

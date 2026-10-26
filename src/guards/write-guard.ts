@@ -4,6 +4,7 @@ import { GuardViolationError, type WriteGuardOptions } from "../types.js";
 
 export interface ToolExecuteContext {
   tool: string;
+  sessionID?: string | undefined;
   args: Record<string, unknown>;
   result?: unknown;
   output?: unknown;
@@ -19,11 +20,22 @@ export function createWriteExistingFileGuard(
     return path.isAbsolute(p) ? path.resolve(p) : path.resolve(root, p);
   }
 
+  function makeReadKey(resolvedPath: string, sessionID?: string): string {
+    return sessionID ? `${sessionID}::${resolvedPath}` : resolvedPath;
+  }
+
+  function hasRead(resolvedPath: string, sessionID?: string): boolean {
+    if (sessionID) {
+      return readSet.has(`${sessionID}::${resolvedPath}`) || readSet.has(resolvedPath);
+    }
+    return readSet.has(resolvedPath);
+  }
+
   return {
-    trackRead(filePath: string) {
+    trackRead(filePath: string, sessionID?: string) {
       if (!filePath) return;
       const resolved = resolvePath(filePath);
-      readSet.add(resolved);
+      readSet.add(makeReadKey(resolved, sessionID));
     },
 
     beforeToolExecute(context: ToolExecuteContext) {
@@ -39,7 +51,7 @@ export function createWriteExistingFileGuard(
         const filePath = context.args?.filePath || context.args?.path;
         if (filePath && typeof filePath === "string") {
           const resolved = resolvePath(filePath);
-          readSet.add(resolved);
+          readSet.add(makeReadKey(resolved, context.sessionID));
         }
       }
 
@@ -47,7 +59,6 @@ export function createWriteExistingFileGuard(
         const filePath = context.args?.filePath || context.args?.path;
         if (filePath && typeof filePath === "string") {
           const resolved = resolvePath(filePath);
-          // Check if allowed or blocked paths from options if needed, but primary check is file existence and readSet.
           if (options?.blockedPaths) {
             for (const blocked of options.blockedPaths) {
               const resolvedBlocked = path.resolve(blocked);
@@ -72,7 +83,7 @@ export function createWriteExistingFileGuard(
           }
 
           const exists = fs.existsSync(resolved);
-          if (exists && !readSet.has(resolved)) {
+          if (exists && !hasRead(resolved, context.sessionID)) {
             throw new GuardViolationError(
               `Safety Violation: You must call Read before modifying existing file: ${filePath}`
             );
@@ -88,7 +99,7 @@ export function createWriteExistingFileGuard(
         const filePath = context.args?.filePath || context.args?.path;
         if (filePath && typeof filePath === "string") {
           const resolved = resolvePath(filePath);
-          readSet.add(resolved);
+          readSet.add(makeReadKey(resolved, context.sessionID));
         }
       }
     },

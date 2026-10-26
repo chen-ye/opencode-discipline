@@ -65,7 +65,6 @@ describe("writeExistingFileGuard", () => {
 
   it("passes without prior read when modifying a newly created non-existent file", () => {
     const filePath = path.join(tmpDir, "new-file.txt");
-    // File does not exist on disk
 
     expect(() => {
       guard.beforeToolExecute({
@@ -79,7 +78,6 @@ describe("writeExistingFileGuard", () => {
     const filePath = path.join(tmpDir, "existing.txt");
     fs.writeFileSync(filePath, "content");
 
-    // Before execute with read tool adds to readSet
     guard.beforeToolExecute({
       tool: "read",
       args: { filePath },
@@ -89,6 +87,51 @@ describe("writeExistingFileGuard", () => {
       guard.beforeToolExecute({
         tool: "write",
         args: { filePath, content: "updated" },
+      });
+    }).not.toThrow();
+  });
+
+  it("isolates readSet per sessionID so Session A reading a file does not allow Session B to overwrite it blindly", () => {
+    const filePath = path.join(tmpDir, "shared.txt");
+    fs.writeFileSync(filePath, "initial");
+
+    // Session A reads the file
+    guard.beforeToolExecute({
+      tool: "read",
+      sessionID: "ses_A",
+      args: { filePath },
+    });
+
+    // Session A is allowed to write
+    expect(() => {
+      guard.beforeToolExecute({
+        tool: "write",
+        sessionID: "ses_A",
+        args: { filePath, content: "updated by A" },
+      });
+    }).not.toThrow();
+
+    // Session B has NOT read the file -> must be blocked
+    expect(() => {
+      guard.beforeToolExecute({
+        tool: "write",
+        sessionID: "ses_B",
+        args: { filePath, content: "blind overwrite by B" },
+      });
+    }).toThrow(GuardViolationError);
+
+    // Once Session B reads the file, Session B is allowed to write
+    guard.beforeToolExecute({
+      tool: "read",
+      sessionID: "ses_B",
+      args: { filePath },
+    });
+
+    expect(() => {
+      guard.beforeToolExecute({
+        tool: "write",
+        sessionID: "ses_B",
+        args: { filePath, content: "valid write by B" },
       });
     }).not.toThrow();
   });

@@ -1,12 +1,18 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createDelegateTaskTool, DEFAULT_CATEGORY_MODELS } from "../../src/tools/delegate-task";
+import {
+  createDelegateTaskTool,
+  createTaskControlTools,
+  clearTrackedTasks,
+  DEFAULT_CATEGORY_MODELS,
+} from "../../src/tools/delegate-task";
 
-describe("delegate_task tool", () => {
+describe("delegate_task & task control tools", () => {
   const tmpDir = path.join(process.cwd(), ".test-tmp-skills");
 
   beforeEach(() => {
+    clearTrackedTasks();
     if (fs.existsSync(tmpDir)) {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -18,6 +24,7 @@ describe("delegate_task tool", () => {
   });
 
   afterEach(() => {
+    clearTrackedTasks();
     if (fs.existsSync(tmpDir)) {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -112,5 +119,88 @@ describe("delegate_task tool", () => {
     expect(res.subagent_type).toBe("librarian");
     expect(res.continueWith).toContain('subagent_type="librarian"');
     expect(res.prompt).toContain("Find React 19 documentation");
+  });
+
+  it("delegates through captured native v2 subagent executor when available", async () => {
+    let capturedNativeInput: any = null;
+    const tool = createDelegateTaskTool({
+      workspaceRoot: tmpDir,
+      getNativeSubagentExecutor: () => async (input) => {
+        capturedNativeInput = input;
+        return {
+          output: { sessionID: "ses_native_child_42" },
+          content: "Native subagent output",
+        };
+      },
+    });
+
+    const res = await tool.execute({
+      category: "deep",
+      skills: ["frontend"],
+      prompt: "Implement UI",
+    });
+
+    expect(capturedNativeInput).toBeDefined();
+    expect(capturedNativeInput.model).toBe(DEFAULT_CATEGORY_MODELS.deep);
+    expect(res.sessionId).toBe("ses_native_child_42");
+    expect(res.result).toBe("Native subagent output");
+  });
+
+  it("supports wait_ms_before_async, task_status(block=true), and task_cancel(sessionID)", async () => {
+    let resolveSlow!: (v: string) => void;
+    let interruptedSessionId: string | undefined;
+
+    const mockClient = {
+      createSession: async () => ({
+        id: "ses_bg_child_99",
+        prompt: () =>
+          new Promise<string>((resolve) => {
+            resolveSlow = resolve;
+          }),
+      }),
+    };
+    const mockV2Session = {
+      interrupt: async ({ sessionID }: { sessionID: string }) => {
+        interruptedSessionId = sessionID;
+      },
+    };
+
+    const delegateTool = createDelegateTaskTool({
+      workspaceRoot: tmpDir,
+      client: mockClient,
+      v2Session: mockV2Session as any,
+    });
+    const control = createTaskControlTools({
+      workspaceRoot: tmpDir,
+      client: mockClient,
+      v2Session: mockV2Session as any,
+    });
+
+    // Launch with wait_ms_before_async: 20 -> exceeds window, transitions to background
+    const launch = await delegateTool.execute({
+      category: "deep",
+      prompt: "Long analysis",
+      wait_ms_before_async: 20,
+    });
+    expect(launch.status).toBe("running");
+    expect(launch.background).toBe(true);
+    expect(launch.sessionId).toBe("ses_bg_child_99");
+
+    // Block-wait via task_status(block: true) while resolving
+    setTimeout(() => resolveSlow("Analysis finished"), 20);
+    const settled = await control.task_status.execute({
+      sessionID: "ses_bg_child_99",
+      block: true,
+      timeout: 500,
+    });
+    expect(settled.status).toBe("completed");
+    expect(settled.result).toBe("Analysis finished");
+
+    // Cancel a session via task_cancel
+    const cancelRes = await control.task_cancel.execute({
+      sessionID: "ses_bg_child_99",
+    });
+    expect(cancelRes.status).toBe("cancelled");
+    expect(interruptedSessionId).toBe("ses_bg_child_99");
   });
 });

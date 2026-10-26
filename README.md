@@ -9,9 +9,10 @@
 `opencode-discipline` extends OpenCode with robust lifecycle hooks, safety guards, and specialized agent personas. Built on Bun and TypeScript, the architecture is structured into:
 
 - **Plugin Core**: Staged initialization, clean 1st-party typing (`Plugin`, `PluginInput`, `Hooks` from `@opencode-ai/plugin`), and dual V1/V2 lifecycle support (`setup` and `server`).
-- **Guards & Truncators**: Write-before-read protection, 50KB structured output truncator, Prometheus Markdown-only guard, and IntentGate keyword detection.
-- **Agent Orchestration**: 8 specialized personas ([`Sisyphus`](templates/.agents/sisyphus.md), [`Prometheus`](templates/.agents/prometheus.md), [`Atlas`](templates/.agents/atlas.md), [`Oracle`](templates/.agents/oracle.md), [`Explore`](templates/.agents/explore.md), [`Metis`](templates/.agents/metis.md), [`Momus`](templates/.agents/momus.md), [`Librarian`](templates/.agents/librarian.md)) and dynamic Category × Skills delegation via `delegate_task`.
-- **Architectural Documentation**: Complete tracking matrix and 9 codified Architecture Decision Records ([`docs/`](docs/)).
+- **Guards & Truncators**: Per-session Write-Before-Read protection, Append-Only Notepad Guard, Bash command guard (`rm`/`find` blocking + `grep` $\rightarrow$ `ugrep` rewrite), Code Mode read-only `fetch()` guard, 50KB structured output truncator, Prometheus Markdown-only guard, and IntentGate keyword detection.
+- **Agent Orchestration**: 8 specialized personas ([`Sisyphus`](templates/.agents/sisyphus.md), [`Prometheus`](templates/.agents/prometheus.md), [`Atlas`](templates/.agents/atlas.md), [`Oracle`](templates/.agents/oracle.md), [`Explore`](templates/.agents/explore.md), [`Metis`](templates/.agents/metis.md), [`Momus`](templates/.agents/momus.md), [`Librarian`](templates/.agents/librarian.md)), dynamic Category × Skills delegation unified with native OpenCode v2 `subagent`, and Antigravity-style `wait_ms_before_async` auto-backgrounding via native `session.background`.
+- **Architectural Documentation**: Complete tracking matrix and codified Architecture Decision Records ([`docs/`](docs/)).
+
 ---
 
 ## Installation
@@ -26,7 +27,7 @@ Or clone and link locally for plugin development:
 
 ```bash
 bun install
-bun run build
+bun run typecheck
 ```
 
 ---
@@ -42,11 +43,12 @@ Configure `opencode-discipline` via `.opencode/opencode.json` or `opencode.jsonc
   "opencode_discipline": {
     "enabled": true,
     "write_guard_enabled": true,
+    "notepad_guard_enabled": true,
     "output_truncator_limit_kb": 50,
     "prometheus_md_only": true,
     "intent_gate_enabled": true,
-    "boulder_continuation_enabled": true,
-    "bash_guard_enabled": true
+    "bash_guard_enabled": true,
+    "codemode_guard_enabled": true
   }
 }
 ```
@@ -57,9 +59,10 @@ Configure `opencode-discipline` via `.opencode/opencode.json` or `opencode.jsonc
 
 OpenChamber provides a seamless environment for running `opencode-discipline` with zero token cost and robust isolation:
 
-1. **Git Worktrees**: All development and task execution occur in fresh, task-owned git worktrees to keep your main branch pristine.
-2. **Local Testing Harness**: Run end-to-end black-box tests against mock providers (`bun test`) without consuming any live API keys or tokens.
-3. **Review & Governance**: Built-in rules (`test-discipline.md`, `boundary-discipline.md`) automatically enforce strict system boundary validation and behavior-driven testing.
+1. **Git Worktrees & Session Control**: Agents reference OpenChamber's native `openchamber` (`session.list`, `session.messages`, `session.status`, `session.create`/`send` with `returnResult: true`, `session.moveToWorktree`, `work.name`), `openchamber_knowledge`, and `openchamber_memory` tools directly.
+2. **Goal Mode & Atlas Driver**: OpenChamber's native `session-goal` runtime manages autonomous turn continuation and descendant subagent waiting, while `Atlas` provides the low-temperature checklist execution persona.
+3. **Local Testing Harness**: Run end-to-end black-box tests against mock providers (`bun test`) without consuming any live API keys or tokens.
+4. **Review & Governance**: Built-in rules (`test-discipline.md`, `boundary-discipline.md`) automatically enforce strict system boundary validation and behavior-driven testing.
 
 ---
 
@@ -67,14 +70,16 @@ OpenChamber provides a seamless environment for running `opencode-discipline` wi
 
 | Feature | Component | Description |
 |---|---|---|
-| **Write-Before-Read Guard** | `src/guards/write-guard.ts` | Intercepts file writes/edits; enforces prior read with workspace path canonicalization. |
+| **Write-Before-Read Guard** | `src/guards/write-guard.ts` | Per-session read tracking; intercepts file writes/edits and enforces prior read with workspace path canonicalization. |
+| **Append-Only Notepad Guard** | `src/guards/notepad-write-guard.ts` | Blocks `write` overwrites to `.omo/notepads/` and `.sisyphus/notepads/`, enforcing append-only `edit` operations. |
+| **Bash Command Guard** | `src/guards/bash-guard.ts` | Blocks `rm` (use `trash-put`) and `find` (use `fd`), and rewrites `grep`/`egrep`/`fgrep` to `ugrep`. |
+| **Code Mode Fetch Guard** | `src/guards/codemode-guard.ts` | Statically verifies that `fetch()` inside Code Mode `execute` scripts is strictly read-only (`GET`/`HEAD` without body). |
 | **50KB Output Truncator** | `src/guards/output-truncator.ts` | Automatically truncates oversized tool outputs to prevent context window saturation. |
 | **Prometheus Markdown Guard** | `src/guards/prometheus-guard.ts` | Strictly restricts Prometheus agent modifications to `.md` plan and documentation files. |
-| **IntentGate `ulw`** | `src/transforms/intent-gate.ts` | Detects ultrawork keywords and injects mode-specific execution directives. |
-| **Compaction Context Preserver** | `src/transforms/compaction.ts` | Preserves critical state, active rules, and todo lists across session compaction events. |
-| **Boulder Auto-Continuation** | `src/continuation/boulder.ts` | Single-flight idle event hook automatically continuing execution loops while pending todos exist. |
-| **Category × Skill Delegation** | `src/tools/delegate-task.ts` | Dispatches tasks dynamically by model tier (`quick`, `deep`, etc.) with skill markdown injection. |
-| **Background Monitor Subsystem**| `src/tools/monitor.ts` | Daemon process management tools (`monitor_start`, `monitor_stop`, `monitor_list`, `monitor_output`). |
+| **IntentGate `ulw`** | `src/transforms/intent-gate.ts` | Detects ultrawork keywords and injects mode-specific execution directives across v1 and v2 session hooks. |
+| **Compaction Context Preserver** | `src/transforms/compaction.ts` | Preserves critical discipline directives across v1 and v2 session compaction events. |
+| **Category × Skill Delegation** | `src/tools/delegate-task.ts` | Unified with native `subagent`: maps categories (`quick`, `deep`, etc.) to models and injects skill + notepad directives. |
+| **Native Auto-Backgrounding** | `src/index.ts` | Antigravity-style `wait_ms_before_async` / `autoBackgroundMs` timer promoting slow `shell` and `subagent` calls via native `session.background`. |
 | **Directory README Injector** | `src/guards/directory-readme-injector.ts` | Injects local `README.md` context when submodules or files are read. |
 
 ---
@@ -82,7 +87,7 @@ OpenChamber provides a seamless environment for running `opencode-discipline` wi
 ## Documentation Index
 
 ### 1. Porting & Architecture Decisions (`docs/`)
-- **[OmO 5.x to OpenCode-Discipline Tracking Matrix](docs/OMO-PORT-TRACKING-MATRIX.md)**: Exhaustive item-by-item status across 11 agents, 62 hooks, 38 tools, and skills.
+- **[OmO 5.x to OpenCode-Discipline Tracking Matrix](docs/OMO-PORT-TRACKING-MATRIX.md)**: Audited item-by-item status across agents, hooks, guards, tools, and skills.
 - **[Architecture Decision Records (ADRs)](docs/adr/)**:
   - [ADR 0001: Empirical Domain Priming over Narrative Lore](docs/adr/0001-empirical-domain-priming-over-narrative-lore.md)
   - [ADR 0002: Dynamic Category × Skills Delegation](docs/adr/0002-dynamic-category-skills-polymorphism.md)
@@ -115,6 +120,7 @@ OpenChamber provides a seamless environment for running `opencode-discipline` wi
 ### 4. Engineering Invariant Rules (`templates/.omo/rules/`)
 - **[`test-discipline.md`](templates/.omo/rules/test-discipline.md)** — Behavior-driven testing without mocks for core business logic.
 - **[`boundary-discipline.md`](templates/.omo/rules/boundary-discipline.md)** — System boundary validation and total internal functions.
+
 ---
 
 ## Running Black-Box E2E Tests
