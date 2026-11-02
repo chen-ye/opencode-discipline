@@ -116,4 +116,85 @@ describe("Agent Registration Black-Box E2E Tests", () => {
     expect(oracleSys).toBeDefined();
     expect(oracleSys.content).toContain("Oracle — Deep Reasoning Consultation Agent");
   }, 30_000);
+
+  it("Test 4: Native subagent call resolves custom and built-in categories from OpenChamber routing.json on the primary pathway", async () => {
+    const routedHarness = await createRealOpenCodeHarness({
+      openchamberRouting: {
+        enabled: true,
+        fallback: {
+          model: { providerID: "openai", modelID: "gpt-4o-mini" },
+          variant: "low",
+        },
+        categories: {
+          implement: {
+            model: { providerID: "openai", modelID: "gpt-4o" },
+            variant: "high",
+            agent: "general",
+          },
+          "ui-polish": {
+            builtin: false,
+            name: "UI Polish",
+            description: "Apply design tokens and verify layout spacing.",
+            model: { providerID: "openai", modelID: "gpt-4o-mini" },
+            variant: "low",
+            agent: "general",
+          },
+        },
+      },
+    });
+
+    try {
+      const parentSession = await routedHarness.createSession({
+        agent: "sisyphus",
+        title: "Subagent Routing E2E",
+      });
+
+      routedHarness.mockProvider.enqueueToolCall("subagent", {
+        category: "ui-polish",
+        description: "Polish login button",
+        prompt: "Update the login button spacing.",
+        background: false,
+      });
+      routedHarness.mockProvider.enqueueText("Child subagent finished UI polish.");
+      routedHarness.mockProvider.enqueueText("Parent verified UI polish.");
+
+      await routedHarness.promptSession(parentSession.id, "Delegate login button polish");
+      await fetch(`${routedHarness.url}/api/experimental/session/${parentSession.id}/wait`, {
+        method: "POST",
+        headers: { Authorization: routedHarness.authHeader },
+      });
+
+      const recorded = routedHarness.mockProvider.getRecordedRequests();
+      expect(recorded.length).toBeGreaterThanOrEqual(2);
+
+      // Verify parent tool catalog exposed the augmented subagent description & custom category
+      const parentReqBody = recorded[0]!.body as any;
+      const subagentToolDef = (parentReqBody?.tools || []).find(
+        (t: any) => (t.function?.name || t.name) === "subagent"
+      );
+      const subagentDesc = subagentToolDef?.function?.description || subagentToolDef?.description || "";
+      expect(subagentDesc).toContain(
+        "- ui-polish (UI Polish): Apply design tokens and verify layout spacing."
+      );
+
+      // Verify child session request received the routed model (gpt-4o-mini), <Category_Context>, and notepad directive
+      const childReq = recorded.find((r) => {
+        const msgs = ((r.body as any)?.messages || []) as Array<{ content?: unknown }>;
+        return msgs.some(
+          (m) =>
+            typeof m.content === "string" &&
+            m.content.includes('<Category_Context name="ui-polish" label="UI Polish">')
+        );
+      });
+      expect(childReq).toBeDefined();
+      expect((childReq!.body as any)?.model).toBe("gpt-4o-mini");
+      const childUserMsg = ((childReq!.body as any)?.messages || []).find(
+        (m: any) => m.role === "user"
+      );
+      expect(childUserMsg?.content).toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
+      expect(childUserMsg?.content).toContain("Apply design tokens and verify layout spacing.");
+    } finally {
+      await routedHarness.dispose();
+    }
+  }, 40_000);
 });

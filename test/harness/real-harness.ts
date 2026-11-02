@@ -14,6 +14,8 @@ export interface RealHarnessOptions {
   serverPassword?: string
   pluginConfig?: Record<string, unknown>
   opencodeConfig?: Record<string, unknown>
+  openchamberRouting?: Record<string, unknown>
+  openchamberSettings?: Record<string, unknown>
   timeout?: number
   serverPort?: number
 }
@@ -76,8 +78,11 @@ export class RealOpenCodeHarness {
     }
     this.savedEnv = {
       PATH: process.env.PATH,
+      NODE_PATH: process.env.NODE_PATH,
+      OPENCODE_PASSWORD: process.env.OPENCODE_PASSWORD,
       OPENCODE_SERVER_PASSWORD: process.env.OPENCODE_SERVER_PASSWORD,
       OPENCODE_CONFIG_CONTENT: process.env.OPENCODE_CONFIG_CONTENT,
+      OPENCHAMBER_DATA_DIR: process.env.OPENCHAMBER_DATA_DIR,
       XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
       XDG_DATA_HOME: process.env.XDG_DATA_HOME,
       XDG_STATE_HOME: process.env.XDG_STATE_HOME,
@@ -120,9 +125,27 @@ export class RealOpenCodeHarness {
     this.serverPort = allocatedPort
     this.url = `http://127.0.0.1:${allocatedPort}`
 
+    const openchamberDataDir = path.join(this.workspaceDir, ".config", "openchamber")
+    fs.mkdirSync(openchamberDataDir, { recursive: true })
+    if (options?.openchamberRouting) {
+      fs.writeFileSync(
+        path.join(openchamberDataDir, "routing.json"),
+        JSON.stringify(options.openchamberRouting, null, 2),
+        "utf8"
+      )
+    }
+    if (options?.openchamberSettings) {
+      fs.writeFileSync(
+        path.join(openchamberDataDir, "settings.json"),
+        JSON.stringify(options.openchamberSettings, null, 2),
+        "utf8"
+      )
+    }
+
     const pluginDir = path.resolve(process.cwd())
     const pluginConfig = {
       serverUrl: this.url,
+      openchamberDataDir,
       ...options?.pluginConfig,
     }
     const opencodeConfig = {
@@ -142,6 +165,19 @@ export class RealOpenCodeHarness {
           models: {
             "gpt-4o": {
               name: "GPT-4o",
+              variants: {
+                low: { reasoningEffort: "low" },
+                medium: { reasoningEffort: "medium" },
+                high: { reasoningEffort: "high" },
+              },
+            },
+            "gpt-4o-mini": {
+              name: "GPT-4o Mini",
+              variants: {
+                low: { reasoningEffort: "low" },
+                medium: { reasoningEffort: "medium" },
+                high: { reasoningEffort: "high" },
+              },
             },
           },
         },
@@ -152,8 +188,10 @@ export class RealOpenCodeHarness {
     const localBinDir = path.resolve(process.cwd(), "node_modules/.bin")
     process.env.PATH = `${localBinDir}:${process.env.PATH}`
     process.env.NODE_PATH = localNodeModules
+    delete process.env.OPENCODE_PASSWORD
     process.env.OPENCODE_SERVER_PASSWORD = this.serverPassword
     process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify(opencodeConfig)
+    process.env.OPENCHAMBER_DATA_DIR = openchamberDataDir
     process.env.XDG_CONFIG_HOME = path.join(this.workspaceDir, ".config")
     process.env.XDG_DATA_HOME = path.join(this.workspaceDir, ".local", "share")
     process.env.XDG_STATE_HOME = path.join(this.workspaceDir, ".local", "state")
@@ -166,17 +204,20 @@ export class RealOpenCodeHarness {
     )
     const binary = path.resolve(process.cwd(), "node_modules/.bin/opencode")
     const serverTimeout = options?.timeout ?? 20000
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      OPENCODE_SERVER_PASSWORD: this.serverPassword,
+      OPENCODE_CONFIG_CONTENT: JSON.stringify(opencodeConfig),
+      OPENCHAMBER_DATA_DIR: openchamberDataDir,
+      XDG_CONFIG_HOME: path.join(this.workspaceDir, ".config"),
+      XDG_DATA_HOME: path.join(this.workspaceDir, ".local", "share"),
+      XDG_STATE_HOME: path.join(this.workspaceDir, ".local", "state"),
+      XDG_CACHE_HOME: path.join(this.workspaceDir, ".cache"),
+    }
+    delete childEnv.OPENCODE_PASSWORD
     const serverProc = spawn(binary, ["serve", "--hostname=127.0.0.1", `--port=${allocatedPort}`], {
       cwd: this.workspaceDir,
-      env: {
-        ...process.env,
-        OPENCODE_SERVER_PASSWORD: this.serverPassword,
-        OPENCODE_CONFIG_CONTENT: JSON.stringify(opencodeConfig),
-        XDG_CONFIG_HOME: path.join(this.workspaceDir, ".config"),
-        XDG_DATA_HOME: path.join(this.workspaceDir, ".local", "share"),
-        XDG_STATE_HOME: path.join(this.workspaceDir, ".local", "state"),
-        XDG_CACHE_HOME: path.join(this.workspaceDir, ".cache"),
-      },
+      env: childEnv,
       stdio: ["ignore", "pipe", "pipe"],
     })
     if (process.env.OPENCODE_PRINT_LOGS === "1") {

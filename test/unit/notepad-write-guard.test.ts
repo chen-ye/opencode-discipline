@@ -8,7 +8,7 @@ describe("notepadWriteGuard (`src/guards/notepad-write-guard.ts`)", () => {
     expect(isNotepadFilePath("/workspace/project/.omo/notepads/decisions.md")).toBe(true);
     expect(isNotepadFilePath(".sisyphus/notepads/issues.md")).toBe(true);
     expect(isNotepadFilePath("src/guards/notepad-write-guard.ts")).toBe(false);
-    expect(isNotepadFilePath(".omo/plans/feature.md")).toBe(false);
+    expect(isNotepadFilePath(".openchamber/plans/feature.md")).toBe(false);
   });
 
   it("blocks Write tool calls targeting .omo/notepads/* and .sisyphus/notepads/*", () => {
@@ -57,7 +57,7 @@ describe("notepadWriteGuard (`src/guards/notepad-write-guard.ts`)", () => {
     expect(() =>
       guard.beforeToolExecute({
         tool: "write",
-        args: { filePath: ".omo/plans/my-plan.md", content: "# Plan" },
+        args: { filePath: ".openchamber/plans/my-plan.md", content: "# Plan" },
       })
     ).not.toThrow();
 

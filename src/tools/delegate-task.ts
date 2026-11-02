@@ -1,18 +1,14 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import type { CategoryModelMap, AgentCategory, DelegateTaskArgs, OpenCodeV2Context } from "../types.js";
-import type { OpencodeClient } from "@opencode-ai/sdk";
+import type {
+  BuiltinRoutingCategoryId,
+  CategoryModelMap,
+  EffectiveRoutingConfig,
+  OpenChamberModelRef,
+  RoutingCategory,
+} from "../types.js";
 import { SUBAGENT_BOUNDARY_RULES, REPORTING_INTEGRITY_SECTION } from "../agents/shared-sections.js";
-
-export const DEFAULT_CATEGORY_MODELS: CategoryModelMap = {
-  quick: "anthropic/claude-3-5-haiku",
-  deep: "anthropic/claude-3-5-sonnet",
-  ultrabrain: "anthropic/claude-3-opus",
-  visual: "anthropic/claude-3-5-sonnet",
-  "unspecified-low": "anthropic/claude-3-5-haiku",
-  "unspecified-high": "anthropic/claude-3-5-sonnet",
-  artistry: "anthropic/claude-3-opus",
-};
 
 export const SUBAGENT_NOTEPAD_DIRECTIVE = `[SUBAGENT NOTEPAD DIRECTIVE]
 Persist all key architectural decisions, discovered patterns, and blocker issues into the workspace notepad:
@@ -26,429 +22,552 @@ ${REPORTING_INTEGRITY_SECTION}
 
 `;
 
-const MAX_WAIT_BEFORE_ASYNC_MS = 10_000;
+export const SUBAGENT_BACKGROUND_DEFAULT_DESCRIPTION = [
+  "Spawns an agent in a child session to work on the specified task.",
+  "The output includes a sessionID you can pass back later to continue that specific conversation with the subagent.",
+  "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
+  "Background (default) launches it asynchronously and returns immediately; you are notified when it finishes.",
+  "Foreground (background: false) runs the subagent to completion and returns its final response — use it only when the result is the direct input to your next step.",
+].join("\n");
 
-export interface DelegateTaskSessionHandle {
-  id?: string;
-  prompt?: (text: string) => Promise<unknown>;
-  abort?: () => Promise<unknown>;
+export const BUILTIN_ROUTING_CATEGORIES: ReadonlyArray<{
+  readonly id: BuiltinRoutingCategoryId;
+  readonly name: string;
+  readonly description: string;
+}> = Object.freeze([
+  {
+    id: "trivial",
+    name: "Trivial",
+    description:
+      "Mechanical work with an obvious answer: renames, typos, formatting, simple commands, or one-line edits.",
+  },
+  {
+    id: "research",
+    name: "Research",
+    description:
+      "Read and explain existing code, find call sites, or look up external documentation without changing files.",
+  },
+  {
+    id: "implement",
+    name: "Implement",
+    description:
+      "Ordinary engineering work with a clear, bounded shape: features, bug fixes, tests, UI updates, and refactors.",
+  },
+  {
+    id: "hard",
+    name: "Hard",
+    description:
+      "Hard reasoning, unknown-cause bugs, multi-system architecture, concurrency invariants, or adversarial review.",
+  },
+]);
+
+export const AGENT_DEFAULT_ROUTING_CATEGORY: Readonly<Record<string, BuiltinRoutingCategoryId>> = Object.freeze({
+  explore: "research",
+  librarian: "research",
+  oracle: "hard",
+  metis: "hard",
+  momus: "hard",
+});
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return val !== null && typeof val === "object" && !Array.isArray(val);
 }
 
-export interface DelegateTaskClient {
-  createSession?: (payload: { model?: string; agent?: string; [key: string]: unknown }) => Promise<DelegateTaskSessionHandle>;
-  session?: {
-    create?: (payload: { model?: string; agent?: string; [key: string]: unknown }) => Promise<DelegateTaskSessionHandle>;
-    prompt?: (payload: { sessionID?: string; id?: string; text?: string; [key: string]: unknown }) => Promise<unknown>;
-    abort?: (payload: { sessionID?: string; id?: string; [key: string]: unknown }) => Promise<unknown>;
-    interrupt?: (payload: { sessionID: string; resume?: boolean }) => Promise<unknown>;
-  };
+function asNonEmptyString(val: unknown): string | undefined {
+  if (typeof val !== "string") return undefined;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
-export interface TrackedTask {
-  sessionID: string;
-  status: "running" | "completed" | "error" | "cancelled";
-  result?: unknown;
-  error?: string | undefined;
-  promise?: Promise<unknown> | undefined;
-  handle?: DelegateTaskSessionHandle | undefined;
+function cleanVariant(val: unknown): string | undefined {
+  const raw = asNonEmptyString(val)?.replace(/^#+/, "").trim();
+  return raw && raw.length > 0 ? raw : undefined;
 }
 
-const activeTasks = new Map<string, TrackedTask>();
-
-export function clearTrackedTasks(): void {
-  activeTasks.clear();
+export function isAutoModelRef(providerID: string, modelID: string): boolean {
+  return providerID.trim().toLowerCase() === "openchamber" && modelID.trim().toLowerCase() === "auto";
 }
 
-export type NativeSubagentExecutor = (
-  input: Record<string, unknown>,
-  context?: unknown
-) => Promise<unknown>;
+export function parseModelRef(rawModel: unknown, rawVariant?: unknown): OpenChamberModelRef | null {
+  const explicitVariant = cleanVariant(rawVariant);
 
-export interface DelegateTaskOptions {
-  categoryModels?: CategoryModelMap | undefined;
-  workspaceRoot?: string | undefined;
-  client?: OpencodeClient | DelegateTaskClient | undefined;
-  v2Session?: OpenCodeV2Context["session"] | undefined;
-  getNativeSubagentExecutor?: (() => NativeSubagentExecutor | undefined) | undefined;
-}
-
-export type { DelegateTaskArgs } from "../types.js";
-
-export function resolveSkillMarkdown(skillName: string, workspaceRoot: string = process.cwd()): string | null {
-  const agentsPath = path.join(workspaceRoot, ".agents", "skills", skillName, "SKILL.md");
-  if (fs.existsSync(agentsPath)) {
-    try {
-      return fs.readFileSync(agentsPath, "utf8");
-    } catch {}
+  if (typeof rawModel === "string") {
+    const trimmed = rawModel.trim();
+    if (!trimmed.includes("/")) return null;
+    const [rawProviderAndModel, inlineVariant] = trimmed.split("#", 2);
+    const slashIdx = (rawProviderAndModel || "").indexOf("/");
+    if (slashIdx <= 0) return null;
+    const providerID = rawProviderAndModel!.slice(0, slashIdx).trim();
+    const modelID = rawProviderAndModel!.slice(slashIdx + 1).trim();
+    if (!providerID || !modelID || isAutoModelRef(providerID, modelID)) return null;
+    const variant = cleanVariant(inlineVariant) ?? explicitVariant;
+    return variant ? { providerID, modelID, variant } : { providerID, modelID };
   }
 
-  const opencodePath = path.join(workspaceRoot, ".opencode", "skills", skillName, "SKILL.md");
-  if (fs.existsSync(opencodePath)) {
-    try {
-      return fs.readFileSync(opencodePath, "utf8");
-    } catch {}
+  if (isPlainObject(rawModel)) {
+    if (isPlainObject(rawModel.model)) {
+      return parseModelRef(rawModel.model, rawModel.variant ?? rawVariant);
+    }
+    const providerID = asNonEmptyString(rawModel.providerID ?? rawModel.provider);
+    const rawId = asNonEmptyString(rawModel.modelID ?? rawModel.id);
+    if (!providerID || !rawId) return null;
+    const [baseModelId, inlineVariant] = rawId.split("#", 2);
+    const modelID = baseModelId?.trim();
+    if (!modelID || isAutoModelRef(providerID, modelID)) return null;
+    const variant =
+      cleanVariant(inlineVariant) ?? cleanVariant(rawModel.variant) ?? explicitVariant;
+    return variant ? { providerID, modelID, variant } : { providerID, modelID };
   }
 
   return null;
 }
 
+export function formatModelRef(ref: OpenChamberModelRef): string {
+  return ref.variant ? `${ref.providerID}/${ref.modelID}#${ref.variant}` : `${ref.providerID}/${ref.modelID}`;
+}
+
+function parseSettingsFallback(rawSettings: unknown): OpenChamberModelRef | null {
+  if (!isPlainObject(rawSettings)) return null;
+
+  const fromDefault = parseModelRef(rawSettings.defaultModel, rawSettings.defaultVariant);
+  if (fromDefault) return fromDefault;
+
+  const fromLastSelected = parseModelRef(rawSettings.lastSelectedModel);
+  if (fromLastSelected) return fromLastSelected;
+
+  if (Array.isArray(rawSettings.favoriteModels)) {
+    for (const fav of rawSettings.favoriteModels) {
+      const parsed = parseModelRef(fav);
+      if (parsed) return parsed;
+    }
+  }
+
+  if (Array.isArray(rawSettings.recentModels)) {
+    for (const recent of rawSettings.recentModels) {
+      const parsed = parseModelRef(recent);
+      if (parsed) return parsed;
+    }
+  }
+
+  return null;
+}
+
+export function parseOpenChamberRouting(
+  rawRouting: unknown,
+  rawSettings?: unknown
+): EffectiveRoutingConfig {
+  const routingObj = isPlainObject(rawRouting) ? rawRouting : {};
+  const enabled = typeof routingObj.enabled === "boolean" ? routingObj.enabled : true;
+
+  const routingFallback = isPlainObject(routingObj.fallback)
+    ? parseModelRef(routingObj.fallback.model ?? routingObj.fallback, routingObj.fallback.variant)
+    : parseModelRef(routingObj.fallback);
+  const fallback = routingFallback ?? parseSettingsFallback(rawSettings);
+
+  const rawCategoriesMap = isPlainObject(routingObj.categories) ? routingObj.categories : {};
+  const builtinIds = new Set<string>(BUILTIN_ROUTING_CATEGORIES.map((c) => c.id));
+  const categories: RoutingCategory[] = [];
+
+  for (const builtin of BUILTIN_ROUTING_CATEGORIES) {
+    const override = isPlainObject(rawCategoriesMap[builtin.id])
+      ? (rawCategoriesMap[builtin.id] as Record<string, unknown>)
+      : undefined;
+    if (override?.disabled === true || override?.deleted === true) {
+      continue;
+    }
+    const name = asNonEmptyString(override?.name) ?? builtin.name;
+    const description = asNonEmptyString(override?.description) ?? builtin.description;
+    const model = override ? parseModelRef(override.model, override.variant) : null;
+    const agent = asNonEmptyString(override?.agent);
+    categories.push({
+      id: builtin.id,
+      builtin: true,
+      name,
+      description,
+      model,
+      ...(agent ? { agent } : {}),
+    });
+  }
+
+  for (const [rawKey, rawEntry] of Object.entries(rawCategoriesMap)) {
+    const id = rawKey.trim();
+    if (!id || builtinIds.has(id) || !isPlainObject(rawEntry)) continue;
+    if (rawEntry.disabled === true || rawEntry.deleted === true) continue;
+
+    const name = asNonEmptyString(rawEntry.name) ?? id;
+    const description = asNonEmptyString(rawEntry.description) ?? `Custom routing category: ${name}`;
+    const model = parseModelRef(rawEntry.model, rawEntry.variant);
+    const agent = asNonEmptyString(rawEntry.agent);
+    categories.push({
+      id,
+      builtin: false,
+      name,
+      description,
+      model,
+      ...(agent ? { agent } : {}),
+    });
+  }
+
+  return {
+    enabled,
+    fallback,
+    categories,
+  };
+}
+
+export function resolveOpenChamberDataDir(explicitDir?: string): string {
+  const fromArg = asNonEmptyString(explicitDir);
+  if (fromArg) return path.resolve(fromArg);
+  const fromEnv = asNonEmptyString(process.env.OPENCHAMBER_DATA_DIR);
+  if (fromEnv) return path.resolve(fromEnv);
+  return path.join(os.homedir(), ".config", "openchamber");
+}
+
+function readJsonFileSafe(filePath: string): unknown {
+  try {
+    if (!fs.existsSync(filePath)) return undefined;
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+export function loadOpenChamberRoutingConfig(dataDir?: string): EffectiveRoutingConfig {
+  const resolvedDir = resolveOpenChamberDataDir(dataDir);
+  const rawRouting = readJsonFileSafe(path.join(resolvedDir, "routing.json"));
+  const rawSettings = readJsonFileSafe(path.join(resolvedDir, "settings.json"));
+  return parseOpenChamberRouting(rawRouting, rawSettings);
+}
+
+function findMatchingCategory(
+  query: string,
+  categories: ReadonlyArray<RoutingCategory>
+): RoutingCategory | undefined {
+  const trimmed = query.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+
+  for (const cat of categories) {
+    if (cat.id === trimmed) return cat;
+  }
+  for (const cat of categories) {
+    if (cat.id.toLowerCase() === lower || cat.name.toLowerCase() === lower) {
+      return cat;
+    }
+  }
+  return undefined;
+}
+
+function resolveCategoryOverrideModel(
+  categoryKey: string | undefined,
+  categoryModels: CategoryModelMap | undefined
+): string | undefined {
+  if (!categoryKey || !categoryModels) return undefined;
+  const overrideRef = parseModelRef(categoryModels[categoryKey]);
+  return overrideRef ? formatModelRef(overrideRef) : undefined;
+}
+
+export interface SubagentRoutingInput {
+  category?: string | undefined;
+  model?: string | undefined;
+  agent?: string | undefined;
+  categoryModels?: CategoryModelMap | undefined;
+}
+
+export interface SubagentRoutingDecision {
+  model?: string | undefined;
+  agent?: string | undefined;
+  matchedCategory?: RoutingCategory | undefined;
+}
+
+export function resolveSubagentRouting(
+  input: SubagentRoutingInput,
+  routingConfig: EffectiveRoutingConfig
+): SubagentRoutingDecision {
+  const rawModelStr = asNonEmptyString(input.model);
+  const explicitModelRef = rawModelStr && rawModelStr.includes("/") ? parseModelRef(rawModelStr) : null;
+  const explicitModelFormatted = explicitModelRef ? formatModelRef(explicitModelRef) : undefined;
+
+  const modelAsCategoryHint =
+    rawModelStr && !rawModelStr.includes("/") ? rawModelStr : undefined;
+  const categoryQuery = asNonEmptyString(input.category) ?? modelAsCategoryHint;
+
+  const matchedCategory =
+    routingConfig.enabled && categoryQuery
+      ? findMatchingCategory(categoryQuery, routingConfig.categories)
+      : undefined;
+
+  const requestedAgent = asNonEmptyString(input.agent);
+  const resolvedAgent = requestedAgent ?? matchedCategory?.agent;
+
+  if (explicitModelFormatted) {
+    return {
+      model: explicitModelFormatted,
+      ...(resolvedAgent ? { agent: resolvedAgent } : {}),
+      ...(matchedCategory ? { matchedCategory } : {}),
+    };
+  }
+
+  const lookupCategoryKey = matchedCategory?.id ?? categoryQuery;
+  const overrideModel = resolveCategoryOverrideModel(lookupCategoryKey, input.categoryModels);
+  if (overrideModel) {
+    return {
+      model: overrideModel,
+      ...(resolvedAgent ? { agent: resolvedAgent } : {}),
+      ...(matchedCategory ? { matchedCategory } : {}),
+    };
+  }
+
+  if (matchedCategory) {
+    const targetRef = matchedCategory.model ?? routingConfig.fallback;
+    return {
+      ...(targetRef ? { model: formatModelRef(targetRef) } : {}),
+      ...(resolvedAgent ? { agent: resolvedAgent } : {}),
+      matchedCategory,
+    };
+  }
+
+  if (requestedAgent) {
+    const defaultCategoryId = AGENT_DEFAULT_ROUTING_CATEGORY[requestedAgent.toLowerCase()];
+    if (defaultCategoryId) {
+      const defaultCat = routingConfig.enabled
+        ? findMatchingCategory(defaultCategoryId, routingConfig.categories)
+        : undefined;
+      const defaultOverride = resolveCategoryOverrideModel(defaultCategoryId, input.categoryModels);
+      if (defaultOverride) {
+        return {
+          model: defaultOverride,
+          agent: requestedAgent,
+          ...(defaultCat ? { matchedCategory: defaultCat } : {}),
+        };
+      }
+      if (routingConfig.enabled) {
+        const targetRef = defaultCat?.model ?? routingConfig.fallback;
+        return {
+          ...(targetRef ? { model: formatModelRef(targetRef) } : {}),
+          agent: requestedAgent,
+          ...(defaultCat ? { matchedCategory: defaultCat } : {}),
+        };
+      }
+    }
+  }
+
+  return resolvedAgent ? { agent: resolvedAgent } : {};
+}
+
+export function formatRoutingCategoriesBlock(routingConfig: EffectiveRoutingConfig): string {
+  if (!routingConfig.enabled || routingConfig.categories.length === 0) return "";
+  const lines = routingConfig.categories.map(
+    (cat) => `- ${cat.id} (${cat.name}): ${cat.description}`
+  );
+  return `Available routing categories:\n${lines.join("\n")}`;
+}
+
+export function buildAugmentedSubagentDescription(routingConfig: EffectiveRoutingConfig): string {
+  const categoriesBlock = formatRoutingCategoriesBlock(routingConfig);
+  return categoriesBlock
+    ? `${SUBAGENT_BACKGROUND_DEFAULT_DESCRIPTION}\n\n${categoriesBlock}`
+    : SUBAGENT_BACKGROUND_DEFAULT_DESCRIPTION;
+}
+
+export function updateSubagentDescriptionCategories(
+  existingDescription: string,
+  routingConfig: EffectiveRoutingConfig
+): string {
+  const subagentsMarker = "\n\nAvailable subagents:";
+  const markerIdx = existingDescription.indexOf(subagentsMarker);
+  const trailingSubagents = markerIdx >= 0 ? existingDescription.slice(markerIdx) : "";
+  return `${buildAugmentedSubagentDescription(routingConfig)}${trailingSubagents}`;
+}
+
+export function buildAugmentedSubagentInputSchema(): Record<string, unknown> {
+  return {
+    type: "object",
+    properties: {
+      agent: {
+        type: "string",
+        description:
+          "The type of specialized agent to use for this task (e.g., explore, librarian, oracle, metis, momus, general). Optional when category is provided.",
+      },
+      category: {
+        type: "string",
+        description:
+          "OpenChamber routing category ID or name (e.g., trivial, research, implement, hard, or any custom category configured in routing.json). Selects the category's configured model/variant and injects its domain context.",
+      },
+      description: {
+        type: "string",
+        description: "A short 3-5 word label for the task, displayed to the user.",
+      },
+      prompt: {
+        type: "string",
+        description: "The task for the subagent to perform.",
+      },
+      skills: {
+        type: "array",
+        items: { type: "string" },
+        description: "Optional list of workspace skill IDs to resolve and inject into the subagent prompt.",
+      },
+      model: {
+        type: "string",
+        description:
+          "NEVER set this unless the user explicitly asks for a particular model or variant. Use category instead to select a difficulty/routing tier.",
+      },
+      sessionID: {
+        type: "string",
+        pattern: "^ses",
+        description: "Send a follow-up to an existing subagent, running or finished. Omit to start a new one.",
+      },
+      background: {
+        type: "boolean",
+        description:
+          "Run the subagent in the background (default: true). Set background: false only when the result is the direct input to your next step.",
+      },
+      wait_ms_before_async: {
+        type: "number",
+        description:
+          "Milliseconds to wait for the subagent to finish before promoting it to the background (500 to 10000).",
+      },
+    },
+    required: ["description", "prompt"],
+  };
+}
+
+export function resolveSkillMarkdown(skillName: string, workspaceRoot: string = process.cwd()): string | null {
+  const trimmed = skillName.trim();
+  if (!/^[a-zA-Z0-9._-]+$/.test(trimmed) || trimmed === "." || trimmed === "..") {
+    return null;
+  }
+
+  for (const subDir of [path.join(".agents", "skills"), path.join(".opencode", "skills")]) {
+    const baseDir = path.resolve(workspaceRoot, subDir);
+    const candidate = path.resolve(baseDir, trimmed, "SKILL.md");
+    if (candidate.startsWith(baseDir + path.sep) && fs.existsSync(candidate)) {
+      try {
+        return fs.readFileSync(candidate, "utf8");
+      } catch {}
+    }
+  }
+
+  return null;
+}
+
+function escapeXmlAttr(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 export function prepareSubagentPrompt(
   prompt: string,
   skills: string[] = [],
-  workspaceRoot: string = process.cwd()
+  workspaceRoot: string = process.cwd(),
+  categoryContext?: { id: string; name: string; description: string } | undefined,
+  includeNotepadDirective: boolean = true
 ): { finalPrompt: string; skillsApplied: string[] } {
   const skillsApplied: string[] = [];
   const skillContents: string[] = [];
 
   for (const skillName of skills) {
+    if (prompt.includes(`[SKILL: ${skillName}]`)) {
+      skillsApplied.push(skillName);
+      continue;
+    }
     const content = resolveSkillMarkdown(skillName, workspaceRoot);
     if (content !== null) {
       skillsApplied.push(skillName);
       skillContents.push(`[SKILL: ${skillName}]\n${content}`);
     } else {
-      console.warn(`[delegate_task] Skill not found, omitting: ${skillName}`);
+      console.warn(`[subagent] Skill not found, omitting: ${skillName}`);
     }
   }
 
   let finalPrompt = prompt;
   if (skillContents.length > 0) {
-    finalPrompt = skillContents.join("\n\n") + "\n\n" + finalPrompt;
+    finalPrompt = `${skillContents.join("\n\n")}\n\n${finalPrompt}`;
   }
 
-  if (!finalPrompt.includes("[SUBAGENT NOTEPAD DIRECTIVE]")) {
-    finalPrompt = SUBAGENT_NOTEPAD_DIRECTIVE + finalPrompt;
+  if (
+    categoryContext &&
+    categoryContext.description &&
+    !finalPrompt.includes("<Category_Context name=")
+  ) {
+    const safeId = escapeXmlAttr(categoryContext.id);
+    const safeName = escapeXmlAttr(categoryContext.name);
+    const safeDesc = categoryContext.description.replace(/<\/Category_Context>/gi, "");
+    const contextBlock = `<Category_Context name="${safeId}" label="${safeName}">\n${safeDesc}\n</Category_Context>\n\n`;
+    finalPrompt = `${contextBlock}${finalPrompt}`;
+  }
+
+  if (includeNotepadDirective && !finalPrompt.startsWith("[SUBAGENT NOTEPAD DIRECTIVE]")) {
+    finalPrompt = `${SUBAGENT_NOTEPAD_DIRECTIVE}${finalPrompt}`;
   }
 
   return { finalPrompt, skillsApplied };
 }
 
-export function createDelegateTaskTool(options?: DelegateTaskOptions) {
-  const categoryModels: CategoryModelMap = {
-    ...DEFAULT_CATEGORY_MODELS,
-    ...options?.categoryModels,
-  };
-  const workspaceRoot = options?.workspaceRoot || process.cwd();
-  const client = options?.client;
-  const getNativeSubagentExecutor = options?.getNativeSubagentExecutor;
-
-  return {
-    description:
-      "Delegate a task to a specified category or subagent with model resolution, skill injection, and optional wait_ms_before_async / background execution",
-    parameters: {
-      type: "object",
-      properties: {
-        category: {
-          type: "string",
-          description: "Execution category (e.g., quick, deep, ultrabrain, visual)",
-        },
-        subagent_type: {
-          type: "string",
-          description: "Target subagent type (e.g., oracle, explore, metis, momus, librarian)",
-        },
-        prompt: {
-          type: "string",
-          description: "Task prompt instruction",
-        },
-        skills: {
-          type: "array",
-          items: { type: "string" },
-          description: "List of skills to resolve and inject",
-        },
-        description: {
-          type: "string",
-          description: "Optional short task description",
-        },
-        background: {
-          type: "boolean",
-          description: "Run the delegated task asynchronously in the background",
-        },
-        wait_ms_before_async: {
-          type: "number",
-          description:
-            "Milliseconds to wait for the task to finish before backgrounding it (500 to 10000). Set to a larger value (e.g. 5000-10000) for tasks expected to finish synchronously; set to 500 for tasks intended to run in the background.",
-        },
-        sessionID: {
-          type: "string",
-          description: "Optional existing child session ID to resume",
-        },
-      },
-      required: ["prompt"],
-    },
-    async execute(args: DelegateTaskArgs, invokeContext?: unknown) {
-      const targetAgent = args.subagent_type || undefined;
-      const category = (args.category || (targetAgent ? undefined : "quick")) as AgentCategory | undefined;
-      const model = category
-        ? (categoryModels[category] || categoryModels["quick"] || "anthropic/claude-3-5-haiku")
-        : undefined;
-      const resumeSessionId = args.sessionID || args.session_id || undefined;
-      const hasWaitBeforeAsync =
-        typeof args.wait_ms_before_async === "number" && args.wait_ms_before_async > 0;
-      const runInBackground =
-        args.background === true || args.run_in_background === true || hasWaitBeforeAsync;
-
-      const { finalPrompt, skillsApplied } = prepareSubagentPrompt(
-        args.prompt,
-        args.skills || [],
-        workspaceRoot
-      );
-
-      const taskClient = client as DelegateTaskClient | undefined;
-      const createFn = taskClient?.createSession || taskClient?.session?.create;
-      const nativeSubagentExec = getNativeSubagentExecutor?.();
-      const targetLabel = targetAgent ? `subagent_type="${targetAgent}"` : `category="${category || "quick"}"`;
-
-      let childSessionId: string | undefined = resumeSessionId;
-      let handle: DelegateTaskSessionHandle | undefined;
-
-      const runWork = async (): Promise<unknown> => {
-        if (typeof nativeSubagentExec === "function" && typeof createFn !== "function") {
-          const nativeRes = await nativeSubagentExec(
-            {
-              agent: targetAgent || "general",
-              description: args.description || `Delegated ${targetAgent || category || "quick"} task`,
-              prompt: finalPrompt,
-              ...(model ? { model } : {}),
-              ...(resumeSessionId ? { sessionID: resumeSessionId } : {}),
-              ...(args.background === true || args.run_in_background === true ? { background: true } : {}),
-            },
-            invokeContext
-          );
-          if (nativeRes && typeof nativeRes === "object") {
-            const nr = nativeRes as {
-              output?: { sessionID?: string };
-              metadata?: { sessionId?: string; sessionID?: string };
-              content?: unknown;
-            };
-            childSessionId =
-              nr.output?.sessionID || nr.metadata?.sessionID || nr.metadata?.sessionId || childSessionId;
-            return typeof nr.content === "string" ? nr.content : nativeRes;
-          }
-          return nativeRes;
-        }
-
-        if (typeof createFn === "function") {
-          const sessionPayload: { model?: string; agent?: string; sessionID?: string } = {};
-          if (model) sessionPayload.model = model;
-          if (targetAgent) sessionPayload.agent = targetAgent;
-          if (resumeSessionId) sessionPayload.sessionID = resumeSessionId;
-          const session = await createFn.call(taskClient?.session || taskClient, sessionPayload);
-          if (session) {
-            handle = session;
-            if (session.id) childSessionId = session.id;
-            if (typeof session.prompt === "function") {
-              return await session.prompt(finalPrompt);
-            }
-          }
-        }
-        return null;
-      };
-
-      const tempKey = childSessionId || `task_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const tracked: TrackedTask = {
-        sessionID: tempKey,
-        status: "running",
-      };
-      activeTasks.set(tempKey, tracked);
-
-      const syncSessionKey = () => {
-        if (childSessionId && childSessionId !== tempKey) {
-          tracked.sessionID = childSessionId;
-          activeTasks.set(childSessionId, tracked);
-        }
-        if (handle) tracked.handle = handle;
-      };
-
-      if (runInBackground) {
-        const bgPromise = (async () => {
-          try {
-            const res = await runWork();
-            syncSessionKey();
-            if (tracked.status === "running") {
-              tracked.status = "completed";
-              tracked.result = res;
-            }
-            return res;
-          } catch (err) {
-            syncSessionKey();
-            if (tracked.status === "running") {
-              tracked.status = "error";
-              tracked.error = err instanceof Error ? err.message : String(err);
-            }
-            return null;
-          }
-        })();
-        tracked.promise = bgPromise;
-
-        if (hasWaitBeforeAsync) {
-          const clampedWait = Math.min(Math.max(0, args.wait_ms_before_async!), MAX_WAIT_BEFORE_ASYNC_MS);
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          await Promise.race([
-            bgPromise,
-            new Promise((resolve) => {
-              timer = setTimeout(resolve, clampedWait);
-            }),
-          ]);
-          if (timer) clearTimeout(timer);
-        }
-        syncSessionKey();
-
-        if ((tracked.status as string) !== "running") {
-          const sid = childSessionId;
-          return {
-            status: tracked.status,
-            background: false,
-            category,
-            subagent_type: targetAgent,
-            model,
-            prompt: finalPrompt,
-            skillsApplied,
-            result: tracked.result ?? null,
-            sessionId: sid,
-            continueWith: sid
-              ? `to continue: delegate_task(${targetLabel}, prompt="...") (session: ${sid})`
-              : `to continue: delegate_task(${targetLabel}, prompt="...")`,
-          };
-        }
-
-        const sid = childSessionId || tempKey;
-        return {
-          status: "running" as const,
-          background: true,
-          category,
-          subagent_type: targetAgent,
-          model,
-          prompt: finalPrompt,
-          skillsApplied,
-          result: null,
-          sessionId: sid,
-          continueWith: `to check/wait: task_status(sessionID="${sid}") | to cancel: task_cancel(sessionID="${sid}")`,
-        };
-      }
-
-      let delegationResult: unknown = null;
-      try {
-        delegationResult = await runWork();
-        syncSessionKey();
-        tracked.status = "completed";
-        tracked.result = delegationResult;
-      } catch (err) {
-        syncSessionKey();
-        tracked.status = "error";
-        tracked.error = err instanceof Error ? err.message : String(err);
-        console.warn("[delegate_task] Client session creation/prompt failed:", err);
-      }
-
-      const continuePrompt = childSessionId
-        ? `delegate_task(${targetLabel}, prompt="...") (session: ${childSessionId})`
-        : `delegate_task(${targetLabel}, prompt="...")`;
-
-      return {
-        status: tracked.status,
-        category,
-        subagent_type: targetAgent,
-        model,
-        prompt: finalPrompt,
-        skillsApplied,
-        result: delegationResult,
-        sessionId: childSessionId,
-        continueWith: `to continue: ${continuePrompt}`,
-      };
-    },
-  };
+export interface EnrichSubagentOptions {
+  workspaceRoot?: string | undefined;
+  categoryModels?: CategoryModelMap | undefined;
+  openchamberDataDir?: string | undefined;
+  routingConfig?: EffectiveRoutingConfig | undefined;
+  backgroundFlipArmed?: boolean | undefined;
 }
 
-export function createTaskControlTools(options?: DelegateTaskOptions) {
-  const client = options?.client as DelegateTaskClient | undefined;
-  const v2Session = options?.v2Session;
+export function enrichSubagentArgs(
+  args: Record<string, unknown>,
+  options?: EnrichSubagentOptions
+): void {
+  const workspaceRoot = options?.workspaceRoot || process.cwd();
+  const routingConfig =
+    options?.routingConfig ?? loadOpenChamberRoutingConfig(options?.openchamberDataDir);
 
-  const taskStatus = {
-    description:
-      "Check status or block-wait for a background subagent session by sessionID.",
-    parameters: {
-      type: "object",
-      properties: {
-        sessionID: { type: "string", description: "Child session ID to inspect or wait on" },
-        block: { type: "boolean", description: "Wait for the child session to become idle before returning" },
-        timeout: { type: "number", description: "Max wait time in ms when block=true (default: 30000)" },
-      },
-      required: ["sessionID"],
+  const rawCategory = asNonEmptyString(args.category);
+  const rawModel = asNonEmptyString(args.model);
+  const rawAgent = asNonEmptyString(args.agent);
+  const isResume = Boolean(asNonEmptyString(args.sessionID));
+
+  const decision = resolveSubagentRouting(
+    {
+      category: rawCategory,
+      model: rawModel,
+      agent: rawAgent,
+      categoryModels: options?.categoryModels,
     },
-    async execute(args: { sessionID: string; block?: boolean; timeout?: number }) {
-      const tracked = activeTasks.get(args.sessionID);
-      const timeoutMs = args.timeout ?? 30_000;
+    routingConfig
+  );
 
-      if (args.block) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const waitTarget =
-          tracked?.promise ??
-          (typeof (v2Session as any)?.wait === "function"
-            ? (v2Session as any).wait({ sessionID: args.sessionID })
-            : undefined);
-        if (waitTarget) {
-          await Promise.race([
-            waitTarget,
-            new Promise((resolve) => {
-              timer = setTimeout(resolve, timeoutMs);
-            }),
-          ]);
-          if (timer) clearTimeout(timer);
-        }
-      }
+  if (decision.agent) {
+    args.agent = decision.agent;
+  } else if (!isResume) {
+    args.agent = "general";
+  }
 
-      if (tracked) {
-        return {
-          sessionID: tracked.sessionID,
-          status: tracked.status,
-          result: tracked.result ?? null,
-          ...(tracked.error ? { error: tracked.error } : {}),
-        };
-      }
+  if (decision.model) {
+    args.model = decision.model;
+  } else {
+    delete args.model;
+  }
 
-      if (typeof v2Session?.get === "function") {
-        const info = await v2Session.get({ sessionID: args.sessionID });
-        return { sessionID: args.sessionID, info };
-      }
+  const hasWaitBeforeAsync =
+    typeof args.wait_ms_before_async === "number" &&
+    Number.isFinite(args.wait_ms_before_async) &&
+    args.wait_ms_before_async > 0;
+  if (args.background === undefined && !hasWaitBeforeAsync && options?.backgroundFlipArmed) {
+    args.background = true;
+  }
 
-      return { error: `No tracked session found for '${args.sessionID}'` };
-    },
-  };
+  if (typeof args.prompt === "string") {
+    const skills = Array.isArray(args.skills)
+      ? args.skills.filter((s): s is string => typeof s === "string")
+      : [];
+    const { finalPrompt } = prepareSubagentPrompt(
+      args.prompt,
+      skills,
+      workspaceRoot,
+      decision.matchedCategory,
+      !isResume
+    );
+    args.prompt = finalPrompt;
+  }
 
-  const taskCancel = {
-    description: "Cancel / interrupt a running background subagent session by sessionID.",
-    parameters: {
-      type: "object",
-      properties: {
-        sessionID: { type: "string", description: "Child session ID to cancel" },
-      },
-      required: ["sessionID"],
-    },
-    async execute(args: { sessionID: string }) {
-      const tracked = activeTasks.get(args.sessionID);
-      if (tracked) {
-        tracked.status = "cancelled";
-      }
-
-      try {
-        if (tracked?.handle && typeof tracked.handle.abort === "function") {
-          await tracked.handle.abort();
-        } else if (v2Session && typeof v2Session.interrupt === "function") {
-          await v2Session.interrupt({ sessionID: args.sessionID, resume: false });
-        } else if (client?.session && typeof client.session.abort === "function") {
-          await client.session.abort({ sessionID: args.sessionID, id: args.sessionID });
-        } else if (client?.session && typeof client.session.interrupt === "function") {
-          await client.session.interrupt({ sessionID: args.sessionID, resume: false });
-        }
-      } catch {}
-
-      return {
-        sessionID: args.sessionID,
-        status: "cancelled" as const,
-      };
-    },
-  };
-
-  return {
-    task_status: taskStatus,
-    task_cancel: taskCancel,
-  };
+  delete args.category;
+  delete args.skills;
 }

@@ -1,171 +1,201 @@
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import {
   plugin,
-  server,
   setup,
   createAutoBackgroundPromoter,
-  TODOWRITE_SCHEMA_DESCRIPTION,
-  COMPACTION_DIRECTIVE,
-  INTERACTIVE_PROMPT_WARNING,
-  type OpenCodeV2ToolDefinition,
-} from "../../src/index";
+} from "../../src/index.js";
 
-describe("Unified OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
-  it("exports plugin object with id 'opencode-discipline' and setup function", () => {
-    expect(plugin).toBeDefined();
-    expect(plugin.id).toBe("opencode-discipline");
-    expect(typeof plugin.setup).toBe("function");
-  });
+describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
+  let tmpDataDir: string;
 
-  it("exports server function for v1 compatibility", () => {
-    expect(typeof server).toBe("function");
-  });
-
-  it("exports setup function", () => {
-    expect(typeof setup).toBe("function");
-  });
-
-  it("server returns hooks object containing delegate_task and hook handlers", async () => {
-    const mockClient = {
-      createSession: async () => ({
-        prompt: async () => ({ result: "ok" }),
+  beforeEach(() => {
+    tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-index-test-"));
+    fs.writeFileSync(
+      path.join(tmpDataDir, "routing.json"),
+      JSON.stringify({
+        enabled: true,
+        fallback: {
+          model: { providerID: "openai", modelID: "gpt-4o-mini" },
+          variant: "low",
+        },
+        categories: {
+          implement: {
+            model: { providerID: "openai", modelID: "gpt-4o" },
+            variant: "high",
+            agent: "general",
+          },
+          "custom-lane": {
+            builtin: false,
+            name: "Custom Lane",
+            description: "Specialized verification lane.",
+            model: { providerID: "openai", modelID: "gpt-4o-mini" },
+            variant: "medium",
+          },
+        },
       }),
-    };
-    const srv = await server(
-      { client: mockClient, directory: process.cwd() } as any,
-      { intentGateEnabled: true }
+      "utf8"
     );
-    expect(srv).toBeDefined();
-    expect(srv.tool).toBeDefined();
-    expect(srv.tool!.delegate_task).toBeDefined();
-    expect(typeof srv["tool.definition"]).toBe("function");
-    expect(typeof srv["tool.execute.before"]).toBe("function");
-    expect(typeof srv["tool.execute.after"]).toBe("function");
-    expect(typeof srv["chat.message"]).toBe("function");
-    expect(typeof srv["experimental.chat.messages.transform"]).toBe("function");
-    expect(typeof srv["experimental.session.compacting"]).toBe("function");
   });
 
-  it("setup registers delegate_task, todowrite update, session hooks, and native auto-background promotion on v2 context", async () => {
-    const registeredTools: OpenCodeV2ToolDefinition[] = [];
-    const updatedTools: Record<string, { description: string; execute?: (input: unknown, ctx?: unknown) => Promise<unknown> }> = {};
+  afterEach(() => {
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+  });
+
+  it("augments native subagent (preserving Available subagents), refreshes categories in context hook, promotes wait_ms_before_async, and preserves advisories after truncation", async () => {
+    expect(plugin.id).toBe("opencode-discipline");
+    expect("server" in (plugin as Record<string, unknown>)).toBe(false);
+
+    const addedTools: unknown[] = [];
+    const updatedTools: Record<string, { description: string; input?: unknown }> = {};
     const sessionHooks: Record<string, (event: any) => Promise<void>> = {};
     const promotedSessions: string[] = [];
     let beforeHookFn: ((event: any) => Promise<void>) | undefined;
     let afterHookFn: ((event: any) => Promise<void>) | undefined;
 
-    let nativeSubagentCalls: any[] = [];
-    const mockNativeSubagentDraft = {
-      description: "native subagent",
-      execute: async (input: any) => {
-        nativeSubagentCalls.push(input);
-        return {
-          output: { sessionID: input.sessionID || "ses_native_v2_999", status: "completed" },
-          content: `Native v2 subagent executed: ${input.description}`,
-        };
-      },
+    const subagentDraft = {
+      description: "original subagent description\n\nAvailable subagents:\n- explore: Fast search",
+      input: { type: "object" },
     };
 
-    await setup({
-      directory: process.cwd(),
-      session: {
-        hook: async (name: string, fn: (event: any) => Promise<void>) => {
-          sessionHooks[name] = fn;
+    await setup(
+      {
+        directory: process.cwd(),
+        session: {
+          hook: async (name: string, fn: (event: any) => Promise<void>) => {
+            sessionHooks[name] = fn;
+          },
+          background: async ({ sessionID }: { sessionID: string }) => {
+            promotedSessions.push(sessionID);
+          },
         },
-        background: async ({ sessionID }: { sessionID: string }) => {
-          promotedSessions.push(sessionID);
+        tool: {
+          transform: async (cb) => {
+            cb({
+              add: (t) => addedTools.push(t),
+              update: (id, fn) => {
+                if (id === "subagent") {
+                  fn(subagentDraft);
+                  updatedTools[id] = subagentDraft;
+                }
+              },
+              get: (id) => (id === "subagent" ? subagentDraft : undefined),
+            });
+          },
+          hook: async (name, fn) => {
+            if (name === "execute.before") beforeHookFn = fn;
+            if (name === "execute.after") afterHookFn = fn;
+          },
+        },
+      } as any,
+      { openchamberDataDir: tmpDataDir }
+    );
+
+    // Paired absence + presence check: zero duplicate tools added, native subagent augmented while keeping Available subagents
+    expect(addedTools).toEqual([]);
+    expect(updatedTools.subagent?.description).toContain(
+      "Background (default) launches it asynchronously and returns immediately; you are notified when it finishes."
+    );
+    expect(updatedTools.subagent?.description).toContain(
+      "- custom-lane (Custom Lane): Specialized verification lane."
+    );
+    expect(updatedTools.subagent?.description).toContain(
+      "Available subagents:\n- explore: Fast search"
+    );
+
+    // Context hook refreshes routing categories while preserving trailing Available subagents
+    fs.writeFileSync(
+      path.join(tmpDataDir, "routing.json"),
+      JSON.stringify({
+        enabled: true,
+        categories: {
+          "live-added": {
+            name: "Live Added",
+            description: "Added without server restart.",
+          },
+        },
+      }),
+      "utf8"
+    );
+    const contextEvent = {
+      messages: ["ulw check routes"],
+      tools: {
+        subagent: {
+          description: `${updatedTools.subagent!.description}`,
         },
       },
-      tool: {
-        transform: async (cb) => {
-          cb({
-            add: (t) => registeredTools.push(t),
-            update: (id, fn) => {
-              if (id === "subagent") {
-                fn(mockNativeSubagentDraft);
-                updatedTools[id] = mockNativeSubagentDraft;
-                return;
-              }
-              const draft = { description: "original" };
-              fn(draft);
-              updatedTools[id] = draft;
-            },
-          });
+    };
+    await sessionHooks["context"]!(contextEvent);
+    expect(contextEvent.tools.subagent.description).toContain(
+      "- live-added (Live Added): Added without server restart."
+    );
+    expect(contextEvent.tools.subagent.description).toContain(
+      "Available subagents:\n- explore: Fast search"
+    );
+    expect((contextEvent.messages[0] as string)).toContain(
+      "[SYSTEM DIRECTIVE: ULTRAWORK MODE ACTIVE]"
+    );
+
+    // Reset routing.json for execute.before assertions
+    fs.writeFileSync(
+      path.join(tmpDataDir, "routing.json"),
+      JSON.stringify({
+        enabled: true,
+        categories: {
+          implement: {
+            model: { providerID: "openai", modelID: "gpt-4o" },
+            variant: "high",
+            agent: "general",
+          },
         },
-        hook: async (name, fn) => {
-          if (name === "execute.before") beforeHookFn = fn;
-          if (name === "execute.after") afterHookFn = fn;
-        },
-      },
-    } as any);
+      }),
+      "utf8"
+    );
 
-    const names = registeredTools.map((t) => t.name);
-    expect(names).toEqual(["delegate_task", "task_status", "task_cancel"]);
-    for (const tool of registeredTools) {
-      expect(tool.options?.codemode).toBe(false);
-    }
-
-    // Verify todowrite description override on v2 tool.transform
-    expect(updatedTools["todowrite"]?.description).toBe(TODOWRITE_SCHEMA_DESCRIPTION);
-
-    // Verify unified bridge: calling `delegate_task` on v2 invokes the captured native `subagent` executor
-    const delegateTool = registeredTools[0]!;
-    const delOut = (await delegateTool.execute({
-      category: "quick",
-      description: "Check unified path",
-      prompt: "Inspect codebase",
-    })) as { content: string; metadata?: Record<string, unknown> };
-    expect(nativeSubagentCalls.length).toBe(1);
-    expect(delOut.metadata?.sessionId).toBe("ses_native_v2_999");
-    expect(delOut.metadata?.result).toContain("Native v2 subagent executed");
-
-    // Verify calling native `subagent` directly gets enriched in execute.before
-    const subagentBeforeEvent = {
+    // execute.before enriches subagent call, flips omitted background to true, and strips category/skills
+    const subagentEvent = {
       tool: "subagent",
       sessionID: "ses_parent",
       input: {
-        agent: "explore",
-        category: "quick",
-        description: "Direct native subagent call",
-        prompt: "Find auth routes",
+        category: "implement",
+        description: "Implement auth middleware",
+        prompt: "Add token validation.",
       } as Record<string, unknown>,
     };
-    await beforeHookFn!(subagentBeforeEvent);
-    expect(subagentBeforeEvent.input.prompt).toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
-    expect(subagentBeforeEvent.input.model).toBeDefined();
+    await beforeHookFn!(subagentEvent);
+    expect(subagentEvent.input.agent).toBe("general");
+    expect(subagentEvent.input.model).toBe("openai/gpt-4o#high");
+    expect(subagentEvent.input.background).toBe(true);
+    expect("category" in subagentEvent.input).toBe(false);
+    expect(subagentEvent.input.prompt).toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
+    expect(subagentEvent.input.prompt).toContain('<Category_Context name="implement" label="Implement">');
 
-    // Verify native shell interactive stdin prompt detection in execute.after
-    const shellAfterEvent = {
-      tool: "shell",
-      sessionID: "ses_parent",
-      result: {
-        content: [{ type: "text", text: "Overwrite config? [y/N] " }],
-      },
-    };
-    await afterHookFn!(shellAfterEvent);
-    expect(shellAfterEvent.result.content[0]!.text).toContain(
-      INTERACTIVE_PROMPT_WARNING.trim()
-    );
-
-    // Verify native auto-background promotion via session.background({ sessionID }) when wait_ms_before_async expires
-    await beforeHookFn!({
-      tool: "shell",
-      sessionID: "ses_auto_bg",
-      id: "call_slow_1",
+    // execute.before with wait_ms_before_async: strips wait_ms_before_async from input, keeps foreground, and promotes after timer
+    const timedSubagentEvent = {
+      tool: "subagent",
+      sessionID: "ses_timed_subagent",
+      id: "call_timed_sub_1",
       input: {
-        command: "bun run dev",
+        category: "implement",
+        description: "Timed subagent",
+        prompt: "Run timed check",
         wait_ms_before_async: 20,
-      },
-    });
+      } as Record<string, unknown>,
+    };
+    await beforeHookFn!(timedSubagentEvent);
+    expect("wait_ms_before_async" in timedSubagentEvent.input).toBe(false);
+    expect(timedSubagentEvent.input.background).toBeUndefined();
     await new Promise((r) => setTimeout(r, 45));
-    expect(promotedSessions).toContain("ses_auto_bg");
+    expect(promotedSessions).toContain("ses_timed_subagent");
 
-    // Verify fast completion clears the timer before promotion fires
-    const fastPromoted: string[] = [];
+    // Fast completion, NaN wait_ms_before_async, and explicit background: false do not fire promotion
+    const nonPromoted: string[] = [];
     const promoter = createAutoBackgroundPromoter({
-      defaultWaitMs: 50,
+      defaultWaitMs: 30,
       promote: (sid) => {
-        fastPromoted.push(sid);
+        nonPromoted.push(sid);
       },
     });
     promoter.beforeToolExecute({
@@ -179,31 +209,59 @@ describe("Unified OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
       sessionID: "ses_fast",
       callID: "call_fast_1",
     });
-    await new Promise((r) => setTimeout(r, 70));
-    expect(fastPromoted).toEqual([]);
+    promoter.beforeToolExecute({
+      tool: "subagent",
+      sessionID: "ses_explicit_fg",
+      callID: "call_fg_1",
+      args: { background: false },
+    });
+    promoter.beforeToolExecute({
+      tool: "shell",
+      sessionID: "ses_nan",
+      callID: "call_nan_1",
+      args: { wait_ms_before_async: Number.NaN },
+    });
+    await new Promise((r) => setTimeout(r, 55));
+    expect(nonPromoted).toEqual([]);
 
-    // Verify v2 session.hook("prompt") applies IntentGate
-    expect(sessionHooks["prompt"]).toBeDefined();
-    const promptEvent = { prompt: { text: "ulw implement auth" } };
-    await sessionHooks["prompt"]!(promptEvent);
-    expect(promptEvent.prompt.text).toContain("[SYSTEM DIRECTIVE: ULTRAWORK MODE ACTIVE]");
+    // execute.after: >50KB grep output is truncated once and STILL preserves [Agent Usage Reminder] at the tail
+    const oversizedGrepOutput = "match line\n".repeat(6_000);
+    const grepAfterEvent = {
+      tool: "grep",
+      sessionID: "ses_orchestrator",
+      agent: "sisyphus",
+      result: {
+        content: [{ type: "text", text: oversizedGrepOutput }],
+      },
+    };
+    await afterHookFn!(grepAfterEvent);
+    const finalGrepText = grepAfterEvent.result.content[0]!.text;
+    expect(finalGrepText).toContain("[Output truncated by guardrail:");
+    expect(finalGrepText).toContain("[Agent Usage Reminder]");
 
-    // Verify v2 session.hook("compaction") injects COMPACTION_DIRECTIVE into system array
-    expect(sessionHooks["compaction"]).toBeDefined();
+    // execute.after: interactive prompt detection on shell tool
+    const shellAfterEvent = {
+      tool: "shell",
+      sessionID: "ses_parent",
+      result: {
+        content: [{ type: "text", text: "Overwrite config? [y/N] " }],
+      },
+    };
+    await afterHookFn!(shellAfterEvent);
+    expect(shellAfterEvent.result.content[0]!.text).toContain(
+      "[Interactive Stdin Prompt Detected: Command output ended with an interactive prompt. Re-run with non-interactive flags (e.g., --yes).]"
+    );
+
+    // Compaction hook injects post-compaction directive into v2 system array
     const compactionEvent = {
       sessionID: "ses_1",
       system: [{ type: "text", text: "Base system" }],
     };
     await sessionHooks["compaction"]!(compactionEvent);
-    expect(compactionEvent.system.some((p) => p.text.includes(COMPACTION_DIRECTIVE))).toBe(true);
-
-    // Verify notepadGuard is wired on v2 execute.before
-    await expect(
-      beforeHookFn!({
-        tool: "write",
-        sessionID: "ses_1",
-        input: { filePath: ".omo/notepads/learnings.md", content: "overwrite" },
-      })
-    ).rejects.toThrow(/append-only/);
+    expect(
+      compactionEvent.system.some((p) =>
+        p.text.includes("[CRITICAL POST-COMPACTION DIRECTIVE: Maintain todo discipline")
+      )
+    ).toBe(true);
   });
 });

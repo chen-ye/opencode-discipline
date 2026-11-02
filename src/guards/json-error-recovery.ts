@@ -1,3 +1,5 @@
+import { transformToolResultText } from "./output-truncator.js";
+
 export const JSON_ERROR_PATTERNS = [
   /json parse error/i,
   /failed to parse json/i,
@@ -21,11 +23,17 @@ STOP and do this NOW:
 export function createJsonErrorRecovery() {
   return {
     afterToolExecute(context: { tool: string; result?: unknown }) {
-      if (typeof context.result !== "string") return;
-
-      const hasError = JSON_ERROR_PATTERNS.some((pat) => pat.test(context.result as string));
-      if (hasError && !context.result.includes("[JSON PARSE ERROR - IMMEDIATE ACTION REQUIRED]")) {
-        context.result += `\n${JSON_ERROR_REMINDER}`;
+      const { result, changed } = transformToolResultText(context.result, (text) => {
+        if (
+          text.includes("[JSON PARSE ERROR - IMMEDIATE ACTION REQUIRED]") ||
+          !JSON_ERROR_PATTERNS.some((pat) => pat.test(text))
+        ) {
+          return text;
+        }
+        return `${text}\n${JSON_ERROR_REMINDER}`;
+      });
+      if (changed) {
+        context.result = result;
       }
     },
   };

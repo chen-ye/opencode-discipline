@@ -16,8 +16,17 @@ export function createCompactionPreserver(options?: CompactionPreserverOptions) 
       if (!event) {
         return;
       }
+      if (Array.isArray(event.system)) {
+        const hasDirective = event.system.some(
+          (part) => part && typeof part.text === "string" && part.text.includes(COMPACTION_DIRECTIVE)
+        );
+        if (!hasDirective) {
+          event.system.push({ type: "text", text: COMPACTION_DIRECTIVE });
+        }
+        return;
+      }
       const existingSystem = event.system;
-      if (existingSystem && existingSystem.trim().length > 0) {
+      if (typeof existingSystem === "string" && existingSystem.trim().length > 0) {
         event.system = `${existingSystem.trim()}\n\n${COMPACTION_DIRECTIVE}`;
       } else {
         event.system = COMPACTION_DIRECTIVE;

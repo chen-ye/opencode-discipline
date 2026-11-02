@@ -1,206 +1,322 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import {
-  createDelegateTaskTool,
-  createTaskControlTools,
-  clearTrackedTasks,
-  DEFAULT_CATEGORY_MODELS,
-} from "../../src/tools/delegate-task";
+  parseModelRef,
+  formatModelRef,
+  parseOpenChamberRouting,
+  loadOpenChamberRoutingConfig,
+  resolveSubagentRouting,
+  resolveSkillMarkdown,
+  buildAugmentedSubagentDescription,
+  updateSubagentDescriptionCategories,
+  buildAugmentedSubagentInputSchema,
+  prepareSubagentPrompt,
+  enrichSubagentArgs,
+} from "../../src/tools/delegate-task.js";
 
-describe("delegate_task & task control tools", () => {
-  const tmpDir = path.join(process.cwd(), ".test-tmp-skills");
+describe("OpenChamber routing & augmented subagent module", () => {
+  let tmpDir: string;
+  let dataDir: string;
 
   beforeEach(() => {
-    clearTrackedTasks();
-    if (fs.existsSync(tmpDir)) {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-    fs.mkdirSync(path.join(tmpDir, ".agents", "skills", "frontend"), { recursive: true });
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-subagent-test-"));
+    dataDir = path.join(tmpDir, "openchamber");
+    fs.mkdirSync(dataDir, { recursive: true });
+    const skillDir = path.join(tmpDir, ".agents", "skills", "frontend");
+    fs.mkdirSync(skillDir, { recursive: true });
     fs.writeFileSync(
-      path.join(tmpDir, ".agents", "skills", "frontend", "SKILL.md"),
-      "Frontend styling rules and guidelines."
+      path.join(skillDir, "SKILL.md"),
+      "# Frontend Skill\nUse semantic HTML and design tokens.",
+      "utf8"
     );
   });
 
   afterEach(() => {
-    clearTrackedTasks();
-    if (fs.existsSync(tmpDir)) {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("calls delegate_task with category quick and skill [frontend], expecting mapped model and combined prompt containing skill content", async () => {
-    const tool = createDelegateTaskTool({ workspaceRoot: tmpDir });
-    const res = await tool.execute({
-      category: "quick",
-      prompt: "Build a button component",
-      skills: ["frontend"],
+  it("parses valid model references, cleans empty variant hashes, and rejects openchamber/auto at the boundary", () => {
+    expect(parseModelRef("openai/gpt-4o#high")).toEqual({
+      providerID: "openai",
+      modelID: "gpt-4o",
+      variant: "high",
     });
+    expect(parseModelRef("openai/gpt-4o###", "high")).toEqual({
+      providerID: "openai",
+      modelID: "gpt-4o",
+      variant: "high",
+    });
+    expect(
+      parseModelRef({ providerID: "openai", modelID: "gpt-4o#medium" }, "low")
+    ).toEqual({
+      providerID: "openai",
+      modelID: "gpt-4o",
+      variant: "medium",
+    });
+    expect(
+      parseModelRef({ model: { providerID: "anthropic", modelID: "claude-sonnet-4-6" }, variant: "#medium" })
+    ).toEqual({
+      providerID: "anthropic",
+      modelID: "claude-sonnet-4-6",
+      variant: "medium",
+    });
+    expect(
+      formatModelRef({ providerID: "openai", modelID: "gpt-4o-mini", variant: "low" })
+    ).toBe("openai/gpt-4o-mini#low");
 
-    expect(res.category).toBe("quick");
-    expect(res.model).toBe(DEFAULT_CATEGORY_MODELS.quick);
-    expect(res.skillsApplied).toEqual(["frontend"]);
-    expect(res.prompt).toContain("[SKILL: frontend]");
-    expect(res.prompt).toContain("Frontend styling rules and guidelines.");
-    expect(res.prompt).toContain("Build a button component");
+    expect(parseModelRef("openchamber/auto")).toBeNull();
+    expect(parseModelRef({ providerID: "openchamber", modelID: "auto" }, "high")).toBeNull();
   });
 
-  it("calls delegate_task with non-existent skill, expecting graceful fallback (skill omitted, task continues without error)", async () => {
-    const tool = createDelegateTaskTool({ workspaceRoot: tmpDir });
-    const res = await tool.execute({
-      category: "deep",
-      prompt: "Refactor database queries",
-      skills: ["non-existent-skill"],
-    });
-
-    expect(res.category).toBe("deep");
-    expect(res.model).toBe(DEFAULT_CATEGORY_MODELS.deep);
-    expect(res.skillsApplied).toEqual([]);
-    expect(res.prompt).toContain("Refactor database queries");
-    expect(res.prompt).toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
-  });
-
-  it("verifies category mapping override via options", async () => {
-    const customModels = {
-      ...DEFAULT_CATEGORY_MODELS,
-      quick: "custom/fast-model",
-    };
-    const tool = createDelegateTaskTool({
-      workspaceRoot: tmpDir,
-      categoryModels: customModels,
-    });
-    const res = await tool.execute({
-      category: "quick",
-      prompt: "Quick fix",
-    });
-
-    expect(res.model).toBe("custom/fast-model");
-  });
-
-  it("delegates to a specific subagent_type (e.g. metis, momus, librarian, oracle)", async () => {
-    let capturedSessionPayload: any = null;
-    const mockClient = {
-      createSession: async (payload: any) => {
-        capturedSessionPayload = payload;
-        return {
-          id: "ses_subagent_123",
-          prompt: async (text: string) => `Processed by ${payload.agent}: ${text.slice(0, 20)}`,
-        };
+  it("parses built-in and custom categories from routing.json while filtering disabled/deleted entries and honoring enabled: false", () => {
+    const config = parseOpenChamberRouting(
+      {
+        enabled: true,
+        fallback: "openai/gpt-4o-mini#low",
+        categories: {
+          trivial: { disabled: true },
+          implement: {
+            model: { providerID: "openai", modelID: "gpt-4o" },
+            variant: "high",
+            agent: "general",
+          },
+          "ui-polish": {
+            builtin: false,
+            name: "UI Polish",
+            description: "Refine visual hierarchy, spacing, and design tokens.",
+            model: { providerID: "openai", modelID: "gpt-4o-mini" },
+            variant: "medium",
+            agent: "general",
+          },
+          "deleted-cat": {
+            deleted: true,
+            name: "Deleted",
+            description: "Should not appear",
+          },
+        },
       },
-    };
+      {
+        defaultModel: "openai/gpt-4o",
+      }
+    );
 
-    const tool = createDelegateTaskTool({
-      workspaceRoot: tmpDir,
-      client: mockClient,
+    const ids = config.categories.map((c) => c.id);
+    expect(ids).toEqual(["research", "implement", "hard", "ui-polish"]);
+    expect(config.fallback).toEqual({
+      providerID: "openai",
+      modelID: "gpt-4o-mini",
+      variant: "low",
     });
 
-    const res = await tool.execute({
-      subagent_type: "metis",
-      prompt: "Identify hidden ambiguities in the auth plan",
+    const uiPolish = config.categories.find((c) => c.id === "ui-polish");
+    expect(uiPolish).toEqual({
+      id: "ui-polish",
+      builtin: false,
+      name: "UI Polish",
+      description: "Refine visual hierarchy, spacing, and design tokens.",
+      model: { providerID: "openai", modelID: "gpt-4o-mini", variant: "medium" },
+      agent: "general",
     });
 
-    expect(res.subagent_type).toBe("metis");
-    expect(res.sessionId).toBe("ses_subagent_123");
-    expect(res.continueWith).toContain('subagent_type="metis"');
-    expect(res.continueWith).toContain("ses_subagent_123");
-    expect(capturedSessionPayload).toBeDefined();
-    expect(capturedSessionPayload.agent).toBe("metis");
-    expect(res.result).toContain("Processed by metis");
-  });
-
-  it("delegates to librarian for external reference grep", async () => {
-    const tool = createDelegateTaskTool({ workspaceRoot: tmpDir });
-    const res = await tool.execute({
-      subagent_type: "librarian",
-      prompt: "Find React 19 documentation and migration patterns",
-    });
-
-    expect(res.subagent_type).toBe("librarian");
-    expect(res.continueWith).toContain('subagent_type="librarian"');
-    expect(res.prompt).toContain("Find React 19 documentation");
-  });
-
-  it("delegates through captured native v2 subagent executor when available", async () => {
-    let capturedNativeInput: any = null;
-    const tool = createDelegateTaskTool({
-      workspaceRoot: tmpDir,
-      getNativeSubagentExecutor: () => async (input) => {
-        capturedNativeInput = input;
-        return {
-          output: { sessionID: "ses_native_child_42" },
-          content: "Native subagent output",
-        };
+    // When routing.json has enabled: false, categories are not advertised or used to override models
+    const disabledConfig = parseOpenChamberRouting({
+      enabled: false,
+      fallback: "openai/gpt-4o-mini#low",
+      categories: {
+        implement: { model: { providerID: "openai", modelID: "gpt-4o" }, variant: "high" },
       },
     });
-
-    const res = await tool.execute({
-      category: "deep",
-      skills: ["frontend"],
-      prompt: "Implement UI",
-    });
-
-    expect(capturedNativeInput).toBeDefined();
-    expect(capturedNativeInput.model).toBe(DEFAULT_CATEGORY_MODELS.deep);
-    expect(res.sessionId).toBe("ses_native_child_42");
-    expect(res.result).toBe("Native subagent output");
+    expect(buildAugmentedSubagentDescription(disabledConfig)).not.toContain("Available routing categories:");
+    expect(resolveSubagentRouting({ category: "implement" }, disabledConfig)).toEqual({});
+    expect(resolveSubagentRouting({ agent: "oracle" }, disabledConfig)).toEqual({ agent: "oracle" });
   });
 
-  it("supports wait_ms_before_async, task_status(block=true), and task_cancel(sessionID)", async () => {
-    let resolveSlow!: (v: string) => void;
-    let interruptedSessionId: string | undefined;
-
-    const mockClient = {
-      createSession: async () => ({
-        id: "ses_bg_child_99",
-        prompt: () =>
-          new Promise<string>((resolve) => {
-            resolveSlow = resolve;
-          }),
+  it("falls back to settings.json model preferences when routing.json has no fallback model", () => {
+    fs.writeFileSync(
+      path.join(dataDir, "routing.json"),
+      JSON.stringify({
+        enabled: true,
+        fallback: { model: { providerID: "openchamber", modelID: "auto" } },
+        categories: {},
       }),
-    };
-    const mockV2Session = {
-      interrupt: async ({ sessionID }: { sessionID: string }) => {
-        interruptedSessionId = sessionID;
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(dataDir, "settings.json"),
+      JSON.stringify({
+        defaultModel: "openchamber/auto",
+        favoriteModels: [{ providerID: "openai", modelID: "gpt-4o-mini" }],
+      }),
+      "utf8"
+    );
+
+    const loaded = loadOpenChamberRoutingConfig(dataDir);
+    expect(loaded.fallback).toEqual({
+      providerID: "openai",
+      modelID: "gpt-4o-mini",
+    });
+
+    const decision = resolveSubagentRouting({ category: "research" }, loaded);
+    expect(decision.model).toBe("openai/gpt-4o-mini");
+    expect(decision.matchedCategory?.id).toBe("research");
+  });
+
+  it("matches categories by id, case-insensitive name, or specialist agent default", () => {
+    const config = parseOpenChamberRouting({
+      enabled: true,
+      fallback: { model: { providerID: "openai", modelID: "gpt-4o-mini" }, variant: "low" },
+      categories: {
+        research: {
+          model: { providerID: "openai", modelID: "gpt-4o-mini" },
+          variant: "low",
+        },
+        hard: {
+          model: { providerID: "openai", modelID: "gpt-4o" },
+          variant: "high",
+        },
+        "ui-polish": {
+          name: "UI Polish",
+          description: "Visual component refinement",
+          model: { providerID: "openai", modelID: "gpt-4o" },
+          variant: "medium",
+          agent: "general",
+        },
       },
+    });
+
+    const byName = resolveSubagentRouting({ category: "ui polish" }, config);
+    expect(byName.model).toBe("openai/gpt-4o#medium");
+    expect(byName.agent).toBe("general");
+    expect(byName.matchedCategory?.id).toBe("ui-polish");
+
+    const exploreDefault = resolveSubagentRouting({ agent: "explore" }, config);
+    expect(exploreDefault.model).toBe("openai/gpt-4o-mini#low");
+    expect(exploreDefault.agent).toBe("explore");
+    expect(exploreDefault.matchedCategory?.id).toBe("research");
+
+    const oracleDefault = resolveSubagentRouting({ agent: "oracle" }, config);
+    expect(oracleDefault.model).toBe("openai/gpt-4o#high");
+    expect(oracleDefault.agent).toBe("oracle");
+    expect(oracleDefault.matchedCategory?.id).toBe("hard");
+  });
+
+  it("builds augmented subagent description, refreshes categories while preserving Available subagents, and confines skill resolution to workspace skills directories", () => {
+    const initialConfig = parseOpenChamberRouting({
+      categories: {
+        "custom-audit": {
+          name: "Security Audit",
+          description: "Check auth and boundary invariants.",
+        },
+      },
+    });
+
+    const baseDesc = buildAugmentedSubagentDescription(initialConfig);
+    expect(baseDesc).toContain(
+      "Background (default) launches it asynchronously and returns immediately; you are notified when it finishes."
+    );
+    expect(baseDesc).toContain(
+      "- custom-audit (Security Audit): Check auth and boundary invariants."
+    );
+
+    const withHostSubagents = `${baseDesc}\n\nAvailable subagents:\n- explore: Fast codebase search\n- oracle: Deep reasoning`;
+
+    const updatedConfig = parseOpenChamberRouting({
+      categories: {
+        "custom-audit": { disabled: true },
+        "perf-check": {
+          name: "Perf Check",
+          description: "Profile latency bottlenecks.",
+        },
+      },
+    });
+
+    const refreshed = updateSubagentDescriptionCategories(withHostSubagents, updatedConfig);
+    expect(refreshed).not.toContain("custom-audit");
+    expect(refreshed).toContain("- perf-check (Perf Check): Profile latency bottlenecks.");
+    expect(refreshed).toContain("Available subagents:\n- explore: Fast codebase search");
+
+    // Path traversal attempts in resolveSkillMarkdown are rejected while valid skill resolves
+    expect(resolveSkillMarkdown("../outside", tmpDir)).toBeNull();
+    expect(resolveSkillMarkdown("a/b", tmpDir)).toBeNull();
+    expect(resolveSkillMarkdown("frontend", tmpDir)).toContain("# Frontend Skill");
+
+    const schema = buildAugmentedSubagentInputSchema();
+    expect(schema.required).toEqual(["description", "prompt"]);
+  });
+
+  it("enriches subagent args idempotently and preserves specialist persona on sessionID resume", () => {
+    fs.writeFileSync(
+      path.join(dataDir, "routing.json"),
+      JSON.stringify({
+        enabled: true,
+        categories: {
+          implement: {
+            model: { providerID: "openai", modelID: "gpt-4o" },
+            variant: "high",
+            agent: "general",
+          },
+        },
+      }),
+      "utf8"
+    );
+
+    const args: Record<string, unknown> = {
+      category: "implement",
+      skills: ["frontend", "nonexistent-skill"],
+      description: "Build login form",
+      prompt: "Create the login form component.",
     };
 
-    const delegateTool = createDelegateTaskTool({
+    enrichSubagentArgs(args, {
       workspaceRoot: tmpDir,
-      client: mockClient,
-      v2Session: mockV2Session as any,
+      openchamberDataDir: dataDir,
+      backgroundFlipArmed: true,
     });
-    const control = createTaskControlTools({
+
+    expect(args.agent).toBe("general");
+    expect(args.model).toBe("openai/gpt-4o#high");
+    expect(args.background).toBe(true);
+    expect("category" in args).toBe(false);
+    expect("skills" in args).toBe(false);
+    expect(args.prompt).toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
+    expect(args.prompt).toContain('<Category_Context name="implement" label="Implement">');
+    expect(args.prompt).toContain("[SKILL: frontend]\n# Frontend Skill");
+
+    const promptAfterFirstPass = args.prompt as string;
+    enrichSubagentArgs(args, {
       workspaceRoot: tmpDir,
-      client: mockClient,
-      v2Session: mockV2Session as any,
+      openchamberDataDir: dataDir,
+      backgroundFlipArmed: true,
     });
+    expect(args.prompt).toBe(promptAfterFirstPass);
 
-    // Launch with wait_ms_before_async: 20 -> exceeds window, transitions to background
-    const launch = await delegateTool.execute({
-      category: "deep",
-      prompt: "Long analysis",
-      wait_ms_before_async: 20,
+    // Resuming an existing child session via sessionID without agent does not overwrite agent to "general" or re-inject notepad directive
+    const resumeArgs: Record<string, unknown> = {
+      sessionID: "ses_existing_oracle",
+      description: "Follow up on race condition",
+      prompt: "Check line 42 as well.",
+    };
+    enrichSubagentArgs(resumeArgs, {
+      workspaceRoot: tmpDir,
+      openchamberDataDir: dataDir,
+      backgroundFlipArmed: true,
     });
-    expect(launch.status).toBe("running");
-    expect(launch.background).toBe(true);
-    expect(launch.sessionId).toBe("ses_bg_child_99");
+    expect(resumeArgs.agent).toBeUndefined();
+    expect(resumeArgs.prompt).toBe("Check line 42 as well.");
 
-    // Block-wait via task_status(block: true) while resolving
-    setTimeout(() => resolveSlow("Analysis finished"), 20);
-    const settled = await control.task_status.execute({
-      sessionID: "ses_bg_child_99",
-      block: true,
-      timeout: 500,
+    // prepareSubagentPrompt is idempotent when called directly twice
+    const firstPrep = prepareSubagentPrompt("Task body", ["frontend"], tmpDir, {
+      id: "implement",
+      name: "Implement",
+      description: "Ordinary engineering work",
     });
-    expect(settled.status).toBe("completed");
-    expect(settled.result).toBe("Analysis finished");
-
-    // Cancel a session via task_cancel
-    const cancelRes = await control.task_cancel.execute({
-      sessionID: "ses_bg_child_99",
+    const secondPrep = prepareSubagentPrompt(firstPrep.finalPrompt, ["frontend"], tmpDir, {
+      id: "implement",
+      name: "Implement",
+      description: "Ordinary engineering work",
     });
-    expect(cancelRes.status).toBe("cancelled");
-    expect(interruptedSessionId).toBe("ses_bg_child_99");
+    expect(secondPrep.finalPrompt).toBe(firstPrep.finalPrompt);
   });
 });

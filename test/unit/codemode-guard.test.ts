@@ -1,7 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import { createCodeModeGuard, inspectCodeModeFetch } from "../../src/guards/codemode-guard.js";
 import { GuardViolationError } from "../../src/types.js";
-import { setup, server } from "../../src/index.js";
+import { setup } from "../../src/index.js";
 
 describe("Code Mode Fetch Guard (`src/guards/codemode-guard.ts`)", () => {
   it("allows Code Mode scripts that do not call fetch()", () => {
@@ -167,7 +167,7 @@ describe("Code Mode Fetch Guard (`src/guards/codemode-guard.ts`)", () => {
     expect(res.ok).toBe(false);
   });
 
-  it("integrates into OpenCode v2 setup execute.before and v1 server tool.execute.before hooks", async () => {
+  it("integrates into OpenCode v2 setup execute.before hook", async () => {
     let beforeHook: ((event: { tool: string; sessionID: string; input: Record<string, unknown> }) => Promise<void>) | undefined;
     await setup({
       tool: {
@@ -190,12 +190,14 @@ describe("Code Mode Fetch Guard (`src/guards/codemode-guard.ts`)", () => {
       })
     ).rejects.toThrow(GuardViolationError);
 
-    const v1Hooks = await server({ directory: process.cwd() } as never);
     await expect(
-      v1Hooks["tool.execute.before"]!(
-        { tool: "execute", sessionID: "ses_1", callID: "call_1" },
-        { args: { code: `await fetch("http://localhost:4097/session", { method: "DELETE" });` } }
-      )
-    ).rejects.toThrow(GuardViolationError);
+      beforeHook!({
+        tool: "execute",
+        sessionID: "ses_1",
+        input: {
+          code: `await fetch("http://localhost:4097/session", { method: "GET" });`,
+        },
+      })
+    ).resolves.toBeUndefined();
   });
 });

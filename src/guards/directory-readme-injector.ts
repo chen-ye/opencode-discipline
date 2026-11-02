@@ -1,13 +1,21 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { transformToolResultText } from "./output-truncator.js";
 
 export interface DirectoryReadmeInjectorOptions {
-  enabled?: boolean;
-  maxBytes?: number;
-  workspaceRoot?: string;
+  enabled?: boolean | undefined;
+  maxBytes?: number | undefined;
+  workspaceRoot?: string | undefined;
 }
 
 const DEFAULT_MAX_README_BYTES = 12_000;
+
+function isWithinOrEqualDir(candidateDir: string, rootDir: string): boolean {
+  if (candidateDir === rootDir) return true;
+  return rootDir === path.sep
+    ? candidateDir.startsWith(path.sep)
+    : candidateDir.startsWith(rootDir + path.sep);
+}
 
 export function createDirectoryReadmeInjector(options?: DirectoryReadmeInjectorOptions) {
   const enabled = options?.enabled ?? true;
@@ -15,25 +23,29 @@ export function createDirectoryReadmeInjector(options?: DirectoryReadmeInjectorO
   const injectedDirectories = new Set<string>();
 
   return {
-    async afterToolExecute(context: {
-      tool: string;
-      args?: Record<string, unknown>;
-      result?: unknown;
-    }, workspaceRoot: string = options?.workspaceRoot || process.cwd()) {
+    async afterToolExecute(
+      context: {
+        tool: string;
+        args?: Record<string, unknown> | undefined;
+        result?: unknown;
+      },
+      workspaceRoot: string = options?.workspaceRoot || process.cwd()
+    ) {
       if (!enabled) return;
 
       const toolLower = context.tool.toLowerCase();
       if (toolLower !== "read") return;
 
-      const filePath = (context.args?.filePath || context.args?.path) as string | undefined;
+      const filePath = (context.args?.filePath ?? context.args?.path ?? context.args?.file_path) as
+        | string
+        | undefined;
       if (!filePath || typeof filePath !== "string") return;
 
       const resolvedFile = path.resolve(workspaceRoot, filePath);
       let currentDir = path.dirname(resolvedFile);
       const rootDir = path.resolve(workspaceRoot);
 
-      // Walk up from file directory to workspace root
-      while (currentDir.startsWith(rootDir)) {
+      while (isWithinOrEqualDir(currentDir, rootDir)) {
         if (injectedDirectories.has(currentDir)) {
           if (currentDir === rootDir) break;
           currentDir = path.dirname(currentDir);
@@ -55,23 +67,20 @@ export function createDirectoryReadmeInjector(options?: DirectoryReadmeInjectorO
           try {
             let content = fs.readFileSync(foundReadmePath, "utf8");
             if (Buffer.byteLength(content, "utf8") > maxBytes) {
-              content = content.slice(0, maxBytes) + `\n\n[Note: README truncated at ${Math.round(maxBytes / 1024)}KB limit]`;
+              content =
+                content.slice(0, maxBytes) +
+                `\n\n[Note: README truncated at ${Math.round(maxBytes / 1024)}KB limit]`;
             }
             const banner = `\n\n[Directory README: ${foundReadmePath}]\n${content}`;
-
-            if (typeof context.result === "string") {
-              context.result += banner;
-            } else if (context.result && typeof context.result === "object") {
-              const res = context.result as Record<string, unknown>;
-              if (typeof res.content === "string") {
-                res.content += banner;
-              }
+            const { result, changed } = transformToolResultText(
+              context.result,
+              (text) => `${text}${banner}`
+            );
+            if (changed) {
+              context.result = result;
+              injectedDirectories.add(currentDir);
             }
-
-            injectedDirectories.add(currentDir);
-          } catch {
-            // Ignore read errors
-          }
+          } catch {}
         }
 
         if (currentDir === rootDir) break;

@@ -1,53 +1,52 @@
 import { describe, it, expect } from "bun:test";
-import { createCompactionPreserver, COMPACTION_DIRECTIVE } from "../../src/transforms/compaction";
-import { type SessionCompactingEvent } from "../../src/types";
+import { createCompactionPreserver } from "../../src/transforms/compaction.js";
+import { type SessionCompactingEvent } from "../../src/types.js";
 
 describe("compaction preserver transform", () => {
-  it("appends compaction directive when event.system is undefined", () => {
+  it("appends post-compaction directive to v2 system arrays idempotently and supports string system prompts", () => {
     const preserver = createCompactionPreserver();
-    const event: SessionCompactingEvent = {
-      sessionID: "ses_123",
+
+    const v2Event: SessionCompactingEvent = {
+      sessionID: "ses_v2",
+      system: [{ type: "text", text: "Base system prompt" }],
     };
+    preserver.onCompacting(v2Event);
+    expect(v2Event.system).toEqual([
+      { type: "text", text: "Base system prompt" },
+      {
+        type: "text",
+        text: "[CRITICAL POST-COMPACTION DIRECTIVE: Maintain todo discipline, continue execution of incomplete plan tasks, verify every step, and do not stop prematurely]",
+      },
+    ]);
 
-    preserver.onCompacting(event);
+    // Second call is idempotent
+    preserver.onCompacting(v2Event);
+    expect((v2Event.system as Array<unknown>).length).toBe(2);
 
-    expect(event.system).toBe(COMPACTION_DIRECTIVE);
+    const strEvent: SessionCompactingEvent = {
+      sessionID: "ses_str",
+      system: "Existing system",
+    };
+    preserver.onCompacting(strEvent);
+    expect(strEvent.system).toBe(
+      "Existing system\n\n[CRITICAL POST-COMPACTION DIRECTIVE: Maintain todo discipline, continue execution of incomplete plan tasks, verify every step, and do not stop prematurely]"
+    );
   });
 
-  it("appends compaction directive when event.system is empty or whitespace", () => {
-    const preserver = createCompactionPreserver();
-    const event: SessionCompactingEvent = {
-      sessionID: "ses_123",
-      system: "   ",
-    };
-
-    preserver.onCompacting(event);
-
-    expect(event.system).toBe(COMPACTION_DIRECTIVE);
-  });
-
-  it("preserves existing event.system content and appends directive", () => {
-    const preserver = createCompactionPreserver();
-    const existingSystem = "You are a helpful assistant.";
-    const event: SessionCompactingEvent = {
-      sessionID: "ses_123",
-      system: existingSystem,
-    };
-
-    preserver.onCompacting(event);
-
-    expect(event.system).toBe(`${existingSystem}\n\n${COMPACTION_DIRECTIVE}`);
-  });
-
-  it("does not mutate event when disabled", () => {
-    const preserver = createCompactionPreserver({ enabled: false });
-    const event: SessionCompactingEvent = {
-      sessionID: "ses_123",
+  it("does not mutate event when disabled vs when enabled on empty system", () => {
+    const disabledPreserver = createCompactionPreserver({ enabled: false });
+    const disabledEvent: SessionCompactingEvent = {
+      sessionID: "ses_disabled",
       system: "Original system",
     };
+    disabledPreserver.onCompacting(disabledEvent);
+    expect(disabledEvent.system).toBe("Original system");
 
-    preserver.onCompacting(event);
-
-    expect(event.system).toBe("Original system");
+    const enabledPreserver = createCompactionPreserver({ enabled: true });
+    const emptyEvent: SessionCompactingEvent = {
+      sessionID: "ses_empty",
+    };
+    enabledPreserver.onCompacting(emptyEvent);
+    expect(emptyEvent.system).toContain("[CRITICAL POST-COMPACTION DIRECTIVE:");
   });
 });

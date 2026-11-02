@@ -26,19 +26,18 @@ export function createPrometheusGuard(options?: PrometheusRestrictionOptions) {
         return;
       }
 
-      // Check if agent is prometheus (case-insensitive)
-      const agentVal = 
-        context.agent || 
-        context.agentName || 
-        context.context?.agent || 
+      const agentVal =
+        context.agent ||
+        context.agentName ||
+        context.context?.agent ||
         context.context?.agentName;
 
       const isPrometheus = typeof agentVal === "string" && agentVal.toLowerCase() === "prometheus";
 
       if (isPrometheus) {
-      const filePath = (context.args?.filePath || context.args?.path) as string | undefined;
-      if (filePath && typeof filePath === "string") {
-          const lowerPath = filePath.toLowerCase();
+        const rawPath = context.args?.filePath ?? context.args?.path ?? context.args?.file_path;
+        if (typeof rawPath === "string" && rawPath.length > 0) {
+          const lowerPath = rawPath.toLowerCase();
           const allowedExtensions = options?.allowedExtensions || [".md", ".markdown"];
           const endsWithAllowed = allowedExtensions.some((ext: string) => lowerPath.endsWith(ext.toLowerCase()));
           if (!endsWithAllowed) {

@@ -31,7 +31,7 @@ Label every estimate, projection, or assumption as such where it appears. State 
 </reporting-integrity>`;
 
 export const ASYNC_TERMINATION_RULE = `- **Wait-Before-Async Calibration (\`wait_ms_before_async\`)**: Milliseconds to wait for the task or command to finish before backgrounding it (\`500\` to \`10000\`). Set to a larger value (e.g. \`5000\`–\`10000\`) for tasks expected to finish synchronously; set to \`500\` for tasks intended to run in the background (to catch immediate startup failures synchronously).
-- **Async Background Task Termination Rule**: After launching a background task (\`subagent\`, \`delegate_task\`, \`shell\` with \`background: true\`, or \`openchamber\` with \`returnResult: true\`), YOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS:
+- **Async Background Task Termination Rule**: After launching a background task (\`subagent\`, \`shell\` with \`background: true\`, \`openchamber\` with \`returnResult: true\` or \`pr.watch\`, or \`openchamber_workflow\` with \`workflow.run\` or \`workflow.resume\`), YOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS:
   A) either proceed to other relevant, non-overlapping work (if any) or,
   B) simply update the user with a short message (e.g. \`'Task has been launched in the background. I will wait for it to complete before proceeding.'\`) and end the turn.
   DO NOTHING ELSE.`;

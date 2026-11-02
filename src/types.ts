@@ -1,27 +1,53 @@
 import type { PluginContext } from "@opencode-ai/plugin/v2/promise";
 import type { OpencodeClient } from "@opencode-ai/sdk";
 
-export type AgentCategory = "quick" | "deep" | "ultrabrain" | "visual" | "unspecified-low" | "unspecified-high" | "artistry";
+export type BuiltinRoutingCategoryId = "trivial" | "research" | "implement" | "hard";
 
-export type LooseAgentCategory = AgentCategory | (string & {});
+export type RoutingCategoryId = BuiltinRoutingCategoryId | (string & {});
+
+export type AgentCategory = RoutingCategoryId;
+
+export interface OpenChamberModelRef {
+  readonly providerID: string;
+  readonly modelID: string;
+  readonly variant?: string | undefined;
+}
+
+export interface RoutingCategory {
+  readonly id: RoutingCategoryId;
+  readonly builtin: boolean;
+  readonly name: string;
+  readonly description: string;
+  readonly model: OpenChamberModelRef | null;
+  readonly agent?: string | undefined;
+}
+
+export interface EffectiveRoutingConfig {
+  readonly enabled: boolean;
+  readonly fallback: OpenChamberModelRef | null;
+  readonly categories: ReadonlyArray<RoutingCategory>;
+}
 
 export interface OpenCodeToolHookEvent {
   tool: string;
   sessionID: string;
-  agent?: string;
-  messageID?: string;
-  id?: string;
-  callID?: string;
-  input?: Record<string, unknown>;
-  args?: Record<string, unknown>;
+  agent?: string | undefined;
+  messageID?: string | undefined;
+  id?: string | undefined;
+  callID?: string | undefined;
+  input?: Record<string, unknown> | undefined;
+  args?: Record<string, unknown> | undefined;
   output?: unknown;
-  status?: string;
-  result?: {
-    output?: { content?: string; [key: string]: unknown };
-    content?: Array<{ type: string; text?: string; [key: string]: unknown }>;
-    [key: string]: unknown;
-  };
-  warning?: string;
+  status?: string | undefined;
+  result?:
+    | string
+    | {
+        output?: { content?: string; [key: string]: unknown };
+        content?: string | Array<{ type: string; text?: string; [key: string]: unknown }>;
+        [key: string]: unknown;
+      }
+    | undefined;
+  warning?: string | undefined;
 }
 
 export interface OpenCodeV2ToolDefinition {
@@ -29,18 +55,29 @@ export interface OpenCodeV2ToolDefinition {
   description: string;
   input: unknown;
   options?: {
-    codemode?: boolean;
-    namespace?: string;
-    permission?: string;
-  };
+    codemode?: boolean | undefined;
+    namespace?: string | undefined;
+    permission?: string | undefined;
+  } | undefined;
   execute: (input: unknown, context?: unknown) => Promise<unknown>;
 }
 
-export interface OpenCodeV2Context extends PluginContext {
+export interface BackgroundCapableClient {
+  session?: {
+    background?: (input: { sessionID: string }) => Promise<unknown>;
+  } | undefined;
+  experimental?: {
+    session?: {
+      background?: (input: { sessionID: string }) => Promise<unknown>;
+    } | undefined;
+  } | undefined;
+}
+
+export interface OpenCodeV2Context extends Omit<PluginContext, "client" | "session" | "tool" | "agent"> {
   location?: { directory?: string; worktree?: string } | undefined;
   directory?: string | undefined;
   worktree?: string | undefined;
-  client?: OpencodeClient | undefined;
+  client?: (OpencodeClient & BackgroundCapableClient) | undefined;
   session?: {
     hook?: (
       name: "context" | "prompt" | "compaction",
@@ -70,53 +107,51 @@ export interface OpenCodeV2Context extends PluginContext {
           id: string,
           fn: (tool: {
             description: string;
+            input?: unknown;
             execute?: (input: unknown, context?: unknown) => Promise<unknown>;
             [key: string]: unknown;
           }) => void
         ) => void;
         get?: (id: string) => {
           description?: string;
+          input?: unknown;
           execute?: (input: unknown, context?: unknown) => Promise<unknown>;
         } | undefined;
       }) => void
     ) => Promise<unknown>;
   } | undefined;
+  agent?: {
+    transform?: (
+      fn: (editor: {
+        update: (id: string, fn: (draft: Record<string, unknown>) => void) => void;
+      }) => void
+    ) => Promise<unknown>;
+  } | undefined;
 }
 
-export type CategoryModelMap = Record<AgentCategory, string>;
+export type CategoryModelMap = Partial<Record<BuiltinRoutingCategoryId, string>> & Record<string, string | undefined>;
+
 export interface PluginConfig {
-  writeGuardEnabled?: boolean;
-  notepadGuardEnabled?: boolean;
-  outputTruncatorLimit?: number;
-  prometheusRestriction?: boolean;
-  intentGateEnabled?: boolean;
-  bashGuardEnabled?: boolean;
-  codeModeGuardEnabled?: boolean;
-  autoBackgroundMs?: number;
-  categoryModels?: CategoryModelMap;
+  writeGuardEnabled?: boolean | undefined;
+  notepadGuardEnabled?: boolean | undefined;
+  outputTruncatorLimit?: number | undefined;
+  prometheusRestriction?: boolean | undefined;
+  intentGateEnabled?: boolean | undefined;
+  bashGuardEnabled?: boolean | undefined;
+  codeModeGuardEnabled?: boolean | undefined;
+  autoBackgroundMs?: number | undefined;
+  categoryModels?: CategoryModelMap | undefined;
+  openchamberDataDir?: string | undefined;
 }
 
 export interface NotepadGuardOptions {
-  enabled?: boolean;
-  notepadDirs?: string[];
+  enabled?: boolean | undefined;
+  notepadDirs?: string[] | undefined;
 }
 
 export interface CodeModeGuardOptions {
-  enabled?: boolean;
-  allowedMethods?: string[];
-}
-
-export interface DelegateTaskArgs {
-  category?: LooseAgentCategory;
-  subagent_type?: string;
-  prompt: string;
-  skills?: string[];
-  description?: string;
-  background?: boolean;
-  run_in_background?: boolean;
-  wait_ms_before_async?: number;
-  session_id?: string;
-  sessionID?: string;
+  enabled?: boolean | undefined;
+  allowedMethods?: string[] | undefined;
 }
 
 export class GuardViolationError extends Error {
@@ -129,28 +164,28 @@ export class GuardViolationError extends Error {
 }
 
 export interface WriteGuardOptions {
-  enabled?: boolean;
-  allowedPaths?: string[];
-  blockedPaths?: string[];
+  enabled?: boolean | undefined;
+  allowedPaths?: string[] | undefined;
+  blockedPaths?: string[] | undefined;
 }
 
 export interface OutputTruncatorOptions {
-  enabled?: boolean;
-  limit?: number;
+  enabled?: boolean | undefined;
+  limit?: number | undefined;
 }
 
 export interface PrometheusRestrictionOptions {
-  enabled?: boolean;
-  allowedExtensions?: string[];
+  enabled?: boolean | undefined;
+  allowedExtensions?: string[] | undefined;
 }
 
 export interface IntentGateOptions {
-  enabled?: boolean;
-  keywords?: string[];
+  enabled?: boolean | undefined;
+  keywords?: string[] | undefined;
 }
 
 export interface SessionCompactingEvent {
   sessionID: string;
-  system?: string;
+  system?: string | Array<{ type: string; text?: string; [key: string]: unknown }> | undefined;
   [key: string]: unknown;
 }

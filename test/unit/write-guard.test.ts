@@ -2,8 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-import { createWriteExistingFileGuard } from "../../src/guards/write-guard";
-import { GuardViolationError } from "../../src/types";
+import { createWriteExistingFileGuard } from "../../src/guards/write-guard.js";
+import { GuardViolationError } from "../../src/types.js";
 
 describe("writeExistingFileGuard", () => {
   let tmpDir: string;
@@ -13,7 +13,7 @@ describe("writeExistingFileGuard", () => {
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "write-guard-test-"));
     readSet = new Set<string>();
-    guard = createWriteExistingFileGuard(readSet);
+    guard = createWriteExistingFileGuard(readSet, { workspaceRoot: tmpDir });
   });
 
   afterEach(() => {
@@ -22,76 +22,71 @@ describe("writeExistingFileGuard", () => {
     } catch {}
   });
 
-  it("throws GuardViolationError when modifying pre-existing file without reading it first", () => {
-    const filePath = path.join(tmpDir, "existing.txt");
-    fs.writeFileSync(filePath, "hello");
+  it("blocks modifying pre-existing files until read via trackRead or read tool, while allowing new non-existent files", () => {
+    const existingA = path.join(tmpDir, "existing-a.txt");
+    const existingB = path.join(tmpDir, "existing-b.txt");
+    const newFile = path.join(tmpDir, "new-file.txt");
+    fs.writeFileSync(existingA, "hello");
+    fs.writeFileSync(existingB, "world");
 
-    expect(() => {
+    // 1. Pre-existing unread files are blocked for both write and edit
+    expect(() =>
       guard.beforeToolExecute({
         tool: "write",
-        args: { filePath, content: "world" },
-      });
-    }).toThrow(GuardViolationError);
+        args: { filePath: existingA, content: "world" },
+      })
+    ).toThrow(GuardViolationError);
 
-    expect(() => {
+    expect(() =>
       guard.beforeToolExecute({
         tool: "edit",
-        args: { filePath, edits: [] },
-      });
-    }).toThrow(GuardViolationError);
-  });
+        args: { filePath: existingB, edits: [] },
+      })
+    ).toThrow(GuardViolationError);
 
-  it("passes when modifying pre-existing file after reading it", () => {
-    const filePath = path.join(tmpDir, "existing.txt");
-    fs.writeFileSync(filePath, "hello");
-
-    // Read tool executes or trackRead is called
-    guard.trackRead(filePath);
-
-    expect(() => {
+    // 2. Non-existent file is allowed while guard is proven active above
+    expect(() =>
       guard.beforeToolExecute({
         tool: "write",
-        args: { filePath, content: "world" },
-      });
-    }).not.toThrow();
+        args: { filePath: newFile, content: "new content" },
+      })
+    ).not.toThrow();
 
-    expect(() => {
+    // 3. Reading existingA via trackRead unlocks write & edit on existingA while existingB remains blocked
+    guard.trackRead(existingA);
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "write",
+        args: { filePath: existingA, content: "updated" },
+      })
+    ).not.toThrow();
+    expect(() =>
       guard.beforeToolExecute({
         tool: "edit",
-        args: { filePath, edits: [] },
-      });
-    }).not.toThrow();
-  });
-
-  it("passes without prior read when modifying a newly created non-existent file", () => {
-    const filePath = path.join(tmpDir, "new-file.txt");
-
-    expect(() => {
+        args: { filePath: existingA, edits: [] },
+      })
+    ).not.toThrow();
+    expect(() =>
       guard.beforeToolExecute({
         tool: "write",
-        args: { filePath, content: "new content" },
-      });
-    }).not.toThrow();
-  });
+        args: { filePath: existingB, content: "still unread" },
+      })
+    ).toThrow(GuardViolationError);
 
-  it("tracks reads via read tool execution in beforeToolExecute", () => {
-    const filePath = path.join(tmpDir, "existing.txt");
-    fs.writeFileSync(filePath, "content");
-
+    // 4. Executing the read tool in beforeToolExecute unlocks existingB
     guard.beforeToolExecute({
       tool: "read",
-      args: { filePath },
+      args: { filePath: existingB },
     });
-
-    expect(() => {
+    expect(() =>
       guard.beforeToolExecute({
         tool: "write",
-        args: { filePath, content: "updated" },
-      });
-    }).not.toThrow();
+        args: { filePath: existingB, content: "now read" },
+      })
+    ).not.toThrow();
   });
 
-  it("isolates readSet per sessionID so Session A reading a file does not allow Session B to overwrite it blindly", () => {
+  it("isolates readSet per sessionID and enforces path-segment boundaries on allowedPaths/blockedPaths", () => {
     const filePath = path.join(tmpDir, "shared.txt");
     fs.writeFileSync(filePath, "initial");
 
@@ -102,37 +97,87 @@ describe("writeExistingFileGuard", () => {
       args: { filePath },
     });
 
-    // Session A is allowed to write
-    expect(() => {
+    // Session A is allowed to write, while Session B is blocked until it reads the file
+    expect(() =>
       guard.beforeToolExecute({
         tool: "write",
         sessionID: "ses_A",
         args: { filePath, content: "updated by A" },
-      });
-    }).not.toThrow();
+      })
+    ).not.toThrow();
 
-    // Session B has NOT read the file -> must be blocked
-    expect(() => {
+    expect(() =>
       guard.beforeToolExecute({
         tool: "write",
         sessionID: "ses_B",
         args: { filePath, content: "blind overwrite by B" },
-      });
-    }).toThrow(GuardViolationError);
+      })
+    ).toThrow(GuardViolationError);
 
-    // Once Session B reads the file, Session B is allowed to write
     guard.beforeToolExecute({
       tool: "read",
       sessionID: "ses_B",
       args: { filePath },
     });
-
-    expect(() => {
+    expect(() =>
       guard.beforeToolExecute({
         tool: "write",
         sessionID: "ses_B",
         args: { filePath, content: "valid write by B" },
-      });
-    }).not.toThrow();
+      })
+    ).not.toThrow();
+
+    // Sibling prefix directory (/tmp/.../allowed-other) must not match allowedPaths: [/tmp/.../allowed]
+    const scopedGuard = createWriteExistingFileGuard(new Set(), {
+      workspaceRoot: tmpDir,
+      allowedPaths: [path.join(tmpDir, "allowed")],
+    });
+    expect(() =>
+      scopedGuard.beforeToolExecute({
+        tool: "write",
+        args: { filePath: path.join(tmpDir, "allowed-other", "file.txt"), content: "x" },
+      })
+    ).toThrow(GuardViolationError);
+    expect(() =>
+      scopedGuard.beforeToolExecute({
+        tool: "write",
+        args: { filePath: path.join(tmpDir, "allowed", "file.txt"), content: "x" },
+      })
+    ).not.toThrow();
+  });
+
+  it("records newly written files in afterToolExecute so subsequent edits in the same session succeed while other sessions must still read first", () => {
+    const planPath = path.join(tmpDir, "plan.md");
+
+    // Session A creates a brand-new file via write
+    guard.beforeToolExecute({
+      tool: "write",
+      sessionID: "ses_A",
+      args: { path: planPath, content: "# Plan\n## Steps\n- [ ] 1. Step one\n" },
+    });
+    fs.writeFileSync(planPath, "# Plan\n## Steps\n- [ ] 1. Step one\n", "utf8");
+    guard.afterToolExecute({
+      tool: "write",
+      sessionID: "ses_A",
+      args: { path: planPath },
+    });
+
+    // Session A can immediately edit the file it just created to tick a step
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "edit",
+        sessionID: "ses_A",
+        args: { file_path: planPath, oldString: "- [ ] 1.", newString: "- [x] 1." },
+      })
+    ).not.toThrow();
+
+    // Session B did not create or read the file -> blocked
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "edit",
+        sessionID: "ses_B",
+        args: { file_path: planPath, oldString: "- [ ] 1.", newString: "- [x] 1." },
+      })
+    ).toThrow(GuardViolationError);
   });
 });

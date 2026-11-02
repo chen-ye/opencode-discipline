@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { createRealOpenCodeHarness, RealOpenCodeHarness } from "../harness/real-harness";
 import { createIntentGate } from "../../src/transforms/intent-gate";
-import { createCompactionPreserver, COMPACTION_DIRECTIVE } from "../../src/transforms/compaction";
+import { createCompactionPreserver } from "../../src/transforms/compaction";
 import { type SessionCompactingEvent } from "../../src/types";
 
 describe("Lifecycle and Transform Black-Box E2E Tests", () => {
@@ -40,7 +40,9 @@ describe("Lifecycle and Transform Black-Box E2E Tests", () => {
     preserver.onCompacting(event);
 
     expect(event.system).toBeDefined();
-    expect(event.system).toContain(COMPACTION_DIRECTIVE);
+    expect(event.system).toContain(
+      "[CRITICAL POST-COMPACTION DIRECTIVE: Maintain todo discipline, continue execution of incomplete plan tasks, verify every step, and do not stop prematurely]"
+    );
     expect(event.system).toContain("Existing system context");
 
     // Also verify empty / undefined system case
@@ -48,6 +50,8 @@ describe("Lifecycle and Transform Black-Box E2E Tests", () => {
       sessionID: "ses_compaction_empty",
     };
     preserver.onCompacting(eventEmpty);
-    expect(eventEmpty.system).toBe(COMPACTION_DIRECTIVE);
+    expect(eventEmpty.system).toBe(
+      "[CRITICAL POST-COMPACTION DIRECTIVE: Maintain todo discipline, continue execution of incomplete plan tasks, verify every step, and do not stop prematurely]"
+    );
   });
 });

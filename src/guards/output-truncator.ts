@@ -3,6 +3,46 @@ import { type ToolExecuteContext } from "./write-guard.js";
 
 const DEFAULT_MAX_BYTES = 50_000;
 
+export function transformToolResultText(
+  result: unknown,
+  transform: (text: string) => string
+): { result: unknown; changed: boolean } {
+  let changed = false;
+  const apply = (text: string): string => {
+    const next = transform(text);
+    if (next !== text) changed = true;
+    return next;
+  };
+
+  if (typeof result === "string") {
+    return { result: apply(result), changed };
+  }
+  if (!result || typeof result !== "object") {
+    return { result, changed: false };
+  }
+
+  const rec = result as Record<string, unknown>;
+  if (typeof rec.content === "string") {
+    rec.content = apply(rec.content);
+  } else if (Array.isArray(rec.content)) {
+    for (const item of rec.content) {
+      if (item && typeof item === "object") {
+        const part = item as Record<string, unknown>;
+        if (typeof part.text === "string") {
+          part.text = apply(part.text);
+        }
+      }
+    }
+  }
+  if (rec.output && typeof rec.output === "object") {
+    const out = rec.output as Record<string, unknown>;
+    if (typeof out.content === "string") {
+      out.content = apply(out.content);
+    }
+  }
+  return { result, changed };
+}
+
 export function createToolOutputTruncator(maxBytes: number = DEFAULT_MAX_BYTES, options?: OutputTruncatorOptions) {
   const limit = options?.enabled === false ? Number.POSITIVE_INFINITY : (options?.limit ?? maxBytes);
 
@@ -12,8 +52,6 @@ export function createToolOutputTruncator(maxBytes: number = DEFAULT_MAX_BYTES, 
       return str;
     }
 
-    // Binary search or slicing to fit limit - since UTF-8 characters can be multi-byte,
-    // let's slice appropriately or iterate until Buffer.byteLength <= limit - Buffer.byteLength(notice).
     const notice = `\n\n[Output truncated by guardrail: ${Math.round(limit / 1024)}KB limit exceeded]`;
     const targetLimit = limit - Buffer.byteLength(notice, "utf8");
 
@@ -21,7 +59,6 @@ export function createToolOutputTruncator(maxBytes: number = DEFAULT_MAX_BYTES, 
       return notice.trim();
     }
 
-    // Approximate slice and refine
     let low = 0;
     let high = str.length;
     let bestSlice = "";
@@ -65,14 +102,15 @@ export function createToolOutputTruncator(maxBytes: number = DEFAULT_MAX_BYTES, 
     truncateString,
     truncateValue,
     afterToolExecute(context: ToolExecuteContext) {
-      if (options && options.enabled === false) {
+      if (options?.enabled === false) {
         return;
       }
+      const sameRef = context.output === context.result;
       if (context.result !== undefined) {
         context.result = truncateValue(context.result);
       }
       if (context.output !== undefined) {
-        context.output = truncateValue(context.output);
+        context.output = sameRef ? context.result : truncateValue(context.output);
       }
     },
   };

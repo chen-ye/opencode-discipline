@@ -1,18 +1,18 @@
-# 2. Dynamic Category × Skills Delegation Over Static Subagent Combinatorics
+# 2. Augmented Native `subagent` & OpenChamber `routing.json` Polymorphism
 
-Instead of defining dozens of static subagent files for every permutation of model tier and skill (e.g., `quick-frontend.md`, `ultrabrain-playwright.md`), we ported OmO's dynamic delegation formula 1:1 into `src/tools/delegate-task.ts`: `Subagent = Category [Model Tier] × ∑ Skills [Injected Markdown]`. Static `.agents/` definitions are reserved strictly for invariant cognitive personas (`sisyphus`, `prometheus`, `atlas`, `oracle`, `explore`, `metis`, `momus`, `librarian`), while general implementation work is delegated dynamically.
+Instead of defining dozens of static subagent files for every permutation of model tier and skill or registering a duplicate `delegate_task` wrapper tool, we augment OpenCode v2's **native `subagent` tool** in-place (`src/tools/delegate-task.ts` and `src/index.ts`): `Subagent = Role [agent] × Category [OpenChamber routing.json Model/Variant + <Category_Context>] × ∑ Skills [Injected SKILL.md]`. Static `.agents/` definitions are reserved strictly for invariant cognitive personas (`sisyphus`, `prometheus`, `atlas`, `oracle`, `explore`, `metis`, `momus`, `librarian`).
 
 ## Status
 
-Accepted
+Accepted (Updated for Pure OpenCode v2 & OpenChamber `routing.json`)
 
 ## Considered Options
 
 - **Static Subagent Proliferation**: Create an `.agents/` file for every category and common domain. Rejected because it causes a combinatorial explosion of near-identical agent definitions and clutters the UI agent picker.
-- **Single Monolithic Subagent**: Delegate all tasks to one generic worker with no model tuning. Rejected because trivial tasks should run on fast, cheap models (`claude-3-5-haiku` / `gemini-flash`) while hard algorithms require frontier models (`claude-3-opus` / `gpt-5`).
-- **Dynamic Category × Skills Polymorphism (Selected, Ported 1:1)**: Map categories to model ladders in `src/types.ts` and resolve domain guidance from `.agents/skills/` at dispatch time.
+- **Separate Custom `delegate_task` Wrapper Tool with Hardcoded Models**: Register a parallel `delegate_task` tool with hardcoded `claude-3-5-*` model IDs. Rejected because hardcoded model IDs go stale, override the user's configured OpenChamber models, and duplicate OpenCode v2's native `subagent` lifecycle.
+- **Single-Seam Augmented Native `subagent` + OpenChamber `routing.json` (Selected)**: Extend OpenCode v2's native `subagent` schema and description in `v2Ctx.tool.transform` (flipping omitted `background` to asynchronous by default and listing active categories from `<dataDir>/routing.json`: `trivial`, `research`, `implement`, `hard`, plus user custom categories) and enrich arguments at a single `v2Ctx.tool.hook("execute.before")` seam.
 
 ## Consequences
 
-- The `delegate_task` tool can dynamically inject any skill from `.agents/skills/` into an isolated child session.
-- Subagent sessions stay clean, receiving only the specific domain directives requested by the orchestrator.
+- Native `subagent` calls dynamically resolve `providerID/modelID#variant` and default agents from OpenChamber's `routing.json` and `settings.json` (parsed at the boundary so `openchamber/auto` and disabled categories are unrepresentable in domain types).
+- Subagent sessions stay clean, receiving `<Category_Context>`, requested `.agents/skills/<name>/SKILL.md` blocks, and `[SUBAGENT NOTEPAD DIRECTIVE]` automatically.

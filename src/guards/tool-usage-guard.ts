@@ -1,5 +1,7 @@
+import { transformToolResultText } from "./output-truncator.js";
+
 export interface ToolUsageGuardOptions {
-  enabled?: boolean;
+  enabled?: boolean | undefined;
 }
 
 const FILE_READ_PATTERNS = [
@@ -17,53 +19,80 @@ export const SEARCH_FETCH_TOOLS = new Set([
   "websearch",
 ]);
 
-export const BASH_READ_WARNING = 
+export const NON_ORCHESTRATOR_AGENTS = new Set([
+  "explore",
+  "librarian",
+  "oracle",
+  "metis",
+  "momus",
+  "prometheus",
+  "general",
+]);
+
+export const BASH_READ_WARNING =
   "[Tool Usage Warning] Prefer the Read tool over `cat`/`head`/`tail` for inspecting file contents. The Read tool provides accurate line tracking, offset slicing, and prevents command output flooding.";
 
 export const ORCHESTRATOR_SEARCH_REMINDER = `
 [Agent Usage Reminder]
 You executed a search/reconnaissance tool directly in the primary orchestrator session.
-RECOMMENDED: For broad, multi-file code exploration or external research, delegate via \`delegate_task\` with category "quick" or agent "explore".
+RECOMMENDED: For broad, multi-file code exploration or external research, delegate via \`subagent\` with agent "explore" / "librarian" (category "research"), or offer an \`openchamber_workflow\` for large multi-file fan-out.
 WHY:
 - Keeps the orchestrator's context window clean and unpolluted by raw search dumps.
 - Subagents execute search and reconnaissance in parallel without blocking orchestrator flow.
 `;
 
+function appendReminderOnce(text: string): string {
+  if (text.includes("[Agent Usage Reminder]")) {
+    return text;
+  }
+  return `${text}\n${ORCHESTRATOR_SEARCH_REMINDER}`;
+}
+
 export function createToolUsageGuard(options?: ToolUsageGuardOptions) {
   const enabled = options?.enabled ?? true;
-  let reminderCount = 0;
+  const reminderCounts = new Map<string, number>();
   const MAX_SEARCH_REMINDERS = 3;
 
   return {
     beforeToolExecute(context: { tool: string; args: Record<string, unknown> }) {
-      if (!enabled) return;
+      if (!enabled) return null;
 
       const toolLower = context.tool.toLowerCase();
-      if (toolLower === "bash" && typeof context.args?.command === "string") {
+      if ((toolLower === "bash" || toolLower === "shell") && typeof context.args?.command === "string") {
         const cmd = context.args.command.trim();
-        const isFileRead = FILE_READ_PATTERNS.some((pattern) => pattern.test(cmd));
-        if (isFileRead) {
-          // Augment or annotate warning
+        if (FILE_READ_PATTERNS.some((pattern) => pattern.test(cmd))) {
           return { warning: BASH_READ_WARNING };
         }
       }
       return null;
     },
 
-    afterToolExecute(context: { tool: string; result?: unknown }) {
+    afterToolExecute(context: {
+      tool: string;
+      sessionID?: string | undefined;
+      agent?: string | undefined;
+      result?: unknown;
+    }) {
       if (!enabled) return;
 
       const toolLower = context.tool.toLowerCase();
-      if (SEARCH_FETCH_TOOLS.has(toolLower) && reminderCount < MAX_SEARCH_REMINDERS) {
-        reminderCount++;
-        if (typeof context.result === "string") {
-          context.result += `\n${ORCHESTRATOR_SEARCH_REMINDER}`;
-        } else if (context.result && typeof context.result === "object") {
-          const res = context.result as Record<string, unknown>;
-          if (typeof res.content === "string") {
-            res.content += `\n${ORCHESTRATOR_SEARCH_REMINDER}`;
-          }
-        }
+      if (!SEARCH_FETCH_TOOLS.has(toolLower)) return;
+
+      if (typeof context.agent === "string" && NON_ORCHESTRATOR_AGENTS.has(context.agent.trim().toLowerCase())) {
+        return;
+      }
+
+      const sessionKey =
+        typeof context.sessionID === "string" && context.sessionID.trim().length > 0
+          ? context.sessionID.trim()
+          : "default";
+      const currentCount = reminderCounts.get(sessionKey) ?? 0;
+      if (currentCount >= MAX_SEARCH_REMINDERS) return;
+
+      const { result, changed } = transformToolResultText(context.result, appendReminderOnce);
+      if (changed) {
+        context.result = result;
+        reminderCounts.set(sessionKey, currentCount + 1);
       }
     },
   };

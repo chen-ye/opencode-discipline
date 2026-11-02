@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { createRealOpenCodeHarness, RealOpenCodeHarness } from "../harness/real-harness";
 import { createDirectoryReadmeInjector } from "../../src/guards/directory-readme-injector";
-import { createToolUsageGuard, BASH_READ_WARNING, ORCHESTRATOR_SEARCH_REMINDER } from "../../src/guards/tool-usage-guard";
+import { createToolUsageGuard } from "../../src/guards/tool-usage-guard";
 import { createJsonErrorRecovery } from "../../src/guards/json-error-recovery";
 import { createNotepadWriteGuard } from "../../src/guards/notepad-write-guard";
 import { createAutoBackgroundPromoter } from "../../src/index";
@@ -52,7 +52,9 @@ describe("New Guards & Tools Black-Box & Harness Integration", () => {
       tool: "bash",
       args: { command: "cat package.json" },
     });
-    expect(catCheck?.warning).toBe(BASH_READ_WARNING);
+    expect(catCheck?.warning).toContain(
+      "[Tool Usage Warning] Prefer the Read tool over `cat`/`head`/`tail`"
+    );
 
     const grepCtx = {
       tool: "grep",
@@ -61,7 +63,7 @@ describe("New Guards & Tools Black-Box & Harness Integration", () => {
     };
     guard.afterToolExecute(grepCtx);
     expect(grepCtx.result).toContain("[Agent Usage Reminder]");
-    expect(grepCtx.result).toContain(ORCHESTRATOR_SEARCH_REMINDER.trim());
+    expect(grepCtx.result).toContain('delegate via `subagent` with agent "explore"');
   });
 
   it("Test 3: jsonErrorRecovery detects tool syntax errors and appends immediate guidance", async () => {

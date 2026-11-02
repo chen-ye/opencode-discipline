@@ -11,21 +11,13 @@ Use this reference when the user's desired outcome and constraints are specific 
    - Filter 1: *Can codebase evidence answer this?* → If yes, explore and cite the code; do not ask.
    - Filter 2: *Does the Ideal State or existing conventions settle this?* → If yes, adopt the convention and do not ask.
 3. **Surviving Questions (Owner-Decisions)**:
-   The ONLY questions that should reach the user are genuine owner decisions:
-   - Irreversible or destructive choices.
-   - External dependencies or API service vendor selection.
-   - User-facing public API breaking changes or migrations.
+   The ONLY questions that should reach the user are genuine owner decisions (irreversible choices, external vendor selection, or public API breaking changes). Ask them concisely using OpenCode's native `question` tool.
 
 ---
 
-## 2. The Approval Brief
+## 2. Plan Creation & Review
 
 Once exploration is complete and open owner-decisions are settled:
-1. Record draft state in `.omo/drafts/<slug>.md`.
-2. Present a single, concise brief to the user:
-   - **Target Scope**: Exact files and components touched.
-   - **Affected User & Gap Summary**: Key IS and GAP rows being resolved.
-   - **Approach**: High-level execution strategy and wave breakdown.
-   - **Key Invariants**: Testing strategy and safety constraints.
-3. Wait for the user's explicit approval ("yes", "proceed", "looks good").
-4. **Approval authorizes plan generation ONLY.** It is never authorization to begin implementation.
+1. Draft the complete plan (starting with `# <Title>` and `## Steps`) and save it via `openchamber_knowledge` (`knowledge.save` with `kind: "plan"`) or in `.openchamber/plans/<slug>.md`.
+2. Run a dual adversarial review (`momus` for ground-truth references + `oracle` for runtime/state edge cases) and fold any findings into the saved plan.
+3. Call `openchamber_knowledge` (`knowledge.show`) and present a concise summary of the `IS-n`/`GAP-n` ledger, wave breakdown, and verification strategy, waiting for the user's explicit go-ahead before any implementation begins.

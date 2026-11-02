@@ -1,63 +1,104 @@
 import { describe, it, expect } from "bun:test";
-import { createToolUsageGuard, BASH_READ_WARNING, ORCHESTRATOR_SEARCH_REMINDER } from "../../src/guards/tool-usage-guard";
-import { createJsonErrorRecovery } from "../../src/guards/json-error-recovery";
+import { createToolUsageGuard } from "../../src/guards/tool-usage-guard.js";
+import { createJsonErrorRecovery } from "../../src/guards/json-error-recovery.js";
 
 describe("Tool Usage Guard", () => {
-  it("warns when simple cat/head/tail commands are called via bash tool", () => {
+  it("warns when simple cat/head/tail commands are called via bash or native shell tool, and ignores normal commands", () => {
     const guard = createToolUsageGuard();
 
-    const catResult = guard.beforeToolExecute({
+    const bashCat = guard.beforeToolExecute({
       tool: "bash",
       args: { command: "cat file.txt" },
     });
-    expect(catResult?.warning).toBe(BASH_READ_WARNING);
+    expect(bashCat?.warning).toContain(
+      "[Tool Usage Warning] Prefer the Read tool over `cat`/`head`/`tail`"
+    );
 
-    const headResult = guard.beforeToolExecute({
-      tool: "bash",
+    const shellHead = guard.beforeToolExecute({
+      tool: "shell",
       args: { command: "head -n 20 src/index.ts" },
     });
-    expect(headResult?.warning).toBe(BASH_READ_WARNING);
+    expect(shellHead?.warning).toContain(
+      "[Tool Usage Warning] Prefer the Read tool over `cat`/`head`/`tail`"
+    );
 
     const normalCmd = guard.beforeToolExecute({
-      tool: "bash",
+      tool: "shell",
       args: { command: "bun test" },
     });
     expect(normalCmd).toBeNull();
   });
 
-  it("appends agent usage reminder when search tools are executed directly", () => {
+  it("skips search reminders for subagent/specialist roles while appending up to 3 reminders per orchestrator session across v2 result shapes", () => {
     const guard = createToolUsageGuard();
-    const ctx = {
-      tool: "grep",
-      result: "Found 3 matches",
-    };
 
-    guard.afterToolExecute(ctx);
-    expect(ctx.result).toContain("[Agent Usage Reminder]");
-    expect(ctx.result).toContain(ORCHESTRATOR_SEARCH_REMINDER.trim());
+    // Non-orchestrator roles (explore, librarian, oracle, momus, metis, prometheus, general) never get scolded
+    for (const specialist of ["explore", "librarian", "oracle", "momus", "metis", "prometheus", "general"]) {
+      const specialistCtx = {
+        tool: "grep",
+        sessionID: "ses_main",
+        agent: specialist,
+        result: "Found 3 matches",
+      };
+      guard.afterToolExecute(specialistCtx);
+      expect(specialistCtx.result).toBe("Found 3 matches");
+    }
+
+    // Orchestrator session 'ses_main' still has all 3 reminders available and supports dual v2 envelopes
+    for (let i = 1; i <= 3; i++) {
+      const v2Envelope = {
+        output: { content: `Search output ${i}` },
+        content: [{ type: "text", text: `Search part ${i}` }],
+      };
+      guard.afterToolExecute({
+        tool: "grep",
+        sessionID: "ses_main",
+        agent: "sisyphus",
+        result: v2Envelope,
+      });
+      expect(v2Envelope.output.content).toContain("[Agent Usage Reminder]");
+      expect(v2Envelope.output.content).toContain('delegate via `subagent` with agent "explore"');
+      expect(v2Envelope.content[0]!.text).toContain("[Agent Usage Reminder]");
+    }
+
+    // 4th search in 'ses_main' is capped
+    const fourthMain = {
+      tool: "glob",
+      sessionID: "ses_main",
+      agent: "sisyphus",
+      result: "src/index.ts",
+    };
+    guard.afterToolExecute(fourthMain);
+    expect(fourthMain.result).toBe("src/index.ts");
+
+    // A separate orchestrator session 'ses_other' has its own independent 3-reminder budget
+    const otherSession = {
+      tool: "webfetch",
+      sessionID: "ses_other",
+      agent: "atlas",
+      result: "Fetched doc",
+    };
+    guard.afterToolExecute(otherSession);
+    expect(otherSession.result).toContain("[Agent Usage Reminder]");
   });
 });
 
 describe("JSON Error Recovery Guard", () => {
-  it("appends immediate recovery reminder when output contains JSON parse error", () => {
+  it("appends immediate recovery reminder on JSON syntax error and leaves clean output untouched", () => {
     const recovery = createJsonErrorRecovery();
-    const ctx = {
+    const errorCtx = {
       tool: "some_tool",
       result: "SyntaxError: Unexpected token '}' in JSON at position 42",
     };
 
-    recovery.afterToolExecute(ctx);
-    expect(ctx.result).toContain("[JSON PARSE ERROR - IMMEDIATE ACTION REQUIRED]");
-  });
+    recovery.afterToolExecute(errorCtx);
+    expect(errorCtx.result).toContain("[JSON PARSE ERROR - IMMEDIATE ACTION REQUIRED]");
 
-  it("does not touch normal output", () => {
-    const recovery = createJsonErrorRecovery();
-    const ctx = {
+    const cleanCtx = {
       tool: "some_tool",
       result: "Clean tool execution output",
     };
-
-    recovery.afterToolExecute(ctx);
-    expect(ctx.result).toBe("Clean tool execution output");
+    recovery.afterToolExecute(cleanCtx);
+    expect(cleanCtx.result).toBe("Clean tool execution output");
   });
 });

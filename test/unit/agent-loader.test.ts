@@ -1,6 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import { parseAgentMarkdown, loadBuiltinAgents, sanitizeFrontmatter } from "../../src/agents/loader";
-import { setup, server } from "../../src/index";
+import { setup } from "../../src/index";
 
 describe("Agent Loader (`src/agents/loader.ts`)", () => {
   it("parses valid markdown frontmatter with YAML metadata", () => {
@@ -193,40 +193,5 @@ describe("Agent Registration in OpenCode 2 (`setup`) and OpenCode 1 (`server`)",
 
     expect(updatedAgents.has("librarian")).toBe(true);
     expect(updatedAgents.get("librarian").mode).toBe("subagent");
-  });
-
-  it("registers builtin agents via config hook in OpenCode 1 server", async () => {
-    const srv = await server({ directory: process.cwd() });
-    expect(typeof srv.config).toBe("function");
-
-    const configData: any = {};
-    await srv.config(configData);
-
-    expect(configData.agent).toBeDefined();
-    expect(configData.agent.sisyphus).toBeDefined();
-    expect(configData.agent.sisyphus.mode).toBe("primary");
-    expect(configData.agent.sisyphus.name).toBe("Sisyphus");
-
-    expect(configData.agent.prometheus).toBeDefined();
-    expect(configData.agent.prometheus.mode).toBe("primary");
-    expect(configData.agent.prometheus.name).toBe("Prometheus");
-
-    expect(configData.agent.explore).toBeDefined();
-    expect(configData.agent.explore.mode).toBe("subagent");
-
-    expect(configData.agent.oracle).toBeDefined();
-    expect(configData.agent.oracle.mode).toBe("subagent");
-
-    expect(configData.agent.atlas).toBeDefined();
-    expect(configData.agent.atlas.mode).toBe("primary");
-
-    expect(configData.agent.metis).toBeDefined();
-    expect(configData.agent.metis.mode).toBe("subagent");
-
-    expect(configData.agent.momus).toBeDefined();
-    expect(configData.agent.momus.mode).toBe("subagent");
-
-    expect(configData.agent.librarian).toBeDefined();
-    expect(configData.agent.librarian.mode).toBe("subagent");
   });
 });
