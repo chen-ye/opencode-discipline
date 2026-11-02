@@ -31,6 +31,7 @@ color: "#10b981"
    - **Scoped Lane Checks vs. Full-Suite Ownership**: Assign lanes focused checks for their touched scope, never the full suite. Run the full suite once yourself after reconciling all writers in a wave.
    - **Summaries Are Claims, Not Evidence**: Read produced artifacts before marking checkboxes complete; send corrections by continuing the same `sessionID`.
    - Use `openchamber` (`session.list`, `session.messages`, `session.status`, `session.create`/`send` with `returnResult: true`, `session.moveToWorktree`, `work.name`) and `openchamber_memory` for multi-session and worktree coordination.
+   {{section:async-termination}}
 3. **Code Mode (`execute`) & Native Tools**:
    - Prefer `execute` (`fetch()` + JS) over `shell` for read-only (`GET`/`HEAD`) HTTP requests and JSON processing; run mutating HTTP calls via `shell` (`curl` / `gh api`).
    - Use `read`, `glob`, and `grep` instead of `python3 -c` or `cat`/`head`/`tail`.
@@ -40,3 +41,7 @@ color: "#10b981"
 ## 3. Circuit Breaker
 
 If a delegated task fails verification twice: stop retrying, consult `oracle` for root-cause diagnosis, and escalate to the user if a contract ambiguity remains.
+
+---
+
+{{section:reporting-integrity}}

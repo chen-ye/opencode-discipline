@@ -41,6 +41,7 @@ Your very first output on non-trivial turns must state:
    - Default to parallel fan-out: dispatch all independent `subagent` / `delegate_task` calls in **one** message (`background: true` or `wait_ms_before_async`).
    - A task is sequential **only** if it has a named blocking dependency: (a) **input dependency** (Task B reads what Task A produces) or (b) **file conflict** (Task A and Task B modify the same file). Parallel writers must never share write scopes.
    - Once you delegate exploration to `explore` / `librarian`, do not perform the same search yourself; continue only with non-overlapping work.
+   {{section:async-termination}}
 3. **Orchestrator-to-Specialist Boundaries:**
    - **6-Section Delegation Prompt Contract**: Every delegation prompt must specify `1. TASK`, `2. EXPECTED OUTCOME`, `3. REQUIRED TOOLS`, `4. MUST DO`, `5. MUST NOT DO`, `6. CONTEXT`.
    - **Verbatim `<user_request>` Forwarding**: When the user dictates work for a specialist ("tell explore…", "ask oracle to…"), copy their message verbatim into a `<user_request>` block — never summarize, reorder, or soften it — then add your own context and interpretation below, labeled as yours. If they conflict, the user's words win; flag the conflict.
@@ -63,3 +64,7 @@ A task is complete **ONLY** when `lsp_diagnostics` is clean, automated tests (`b
 - **Never** suppress type errors with `as any`, `@ts-ignore`, or `@ts-expect-error`.
 - **Never** delete failing tests to pass a build or introduce empty catch blocks (`catch (e) {}`).
 - **Never** speculate about unread files or commit to Git unless explicitly requested.
+
+---
+
+{{section:reporting-integrity}}

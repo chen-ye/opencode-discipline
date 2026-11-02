@@ -87,6 +87,13 @@ export {
 export type { NativeSubagentExecutor, TrackedTask } from "./tools/delegate-task.js";
 export { loadBuiltinAgents, parseAgentMarkdown } from "./agents/loader.js";
 export type { AgentDefinition, AgentPermissionRule } from "./agents/loader.js";
+export {
+  REPORTING_INTEGRITY_SECTION,
+  ASYNC_TERMINATION_RULE,
+  SUBAGENT_BOUNDARY_RULES,
+  SHARED_PROMPT_SECTIONS,
+  renderPromptSections,
+} from "./agents/shared-sections.js";
 
 const BACKGROUNDABLE_TOOLS = new Set(["shell", "bash", "subagent", "task", "delegate_task"]);
 const MAX_AUTO_BACKGROUND_MS = 10_000;

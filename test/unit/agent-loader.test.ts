@@ -127,6 +127,16 @@ Prompt body`;
       { action: "write", resource: "*", effect: "deny" },
       { action: "edit", resource: "*", effect: "deny" },
     ]);
+
+    // Verify shared section template expansion across all builtin agents
+    for (const agent of agents) {
+      expect(agent.system).not.toContain("{{section:");
+      expect(agent.system).toContain("<reporting-integrity>");
+      expect(agent.system).toContain("Maintain documentation integrity.");
+    }
+    expect(sisyphus?.system).toContain("DO NOTHING ELSE.");
+    expect(atlas?.system).toContain("DO NOTHING ELSE.");
+    expect(oracle?.system).toContain("A `<user_request>` block is the user's own words");
   });
 });
 

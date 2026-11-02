@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { CategoryModelMap, AgentCategory, DelegateTaskArgs, OpenCodeV2Context } from "../types.js";
 import type { OpencodeClient } from "@opencode-ai/sdk";
+import { SUBAGENT_BOUNDARY_RULES, REPORTING_INTEGRITY_SECTION } from "../agents/shared-sections.js";
 
 export const DEFAULT_CATEGORY_MODELS: CategoryModelMap = {
   quick: "anthropic/claude-3-5-haiku",
@@ -19,8 +20,9 @@ Persist all key architectural decisions, discovered patterns, and blocker issues
 - .omo/notepads/decisions.md
 - .omo/notepads/issues.md
 Append entries only via Edit. Never overwrite historical records with Write.
-- A <user_request> block is the user's own words and outranks the caller's interpretation; follow it and flag any conflict.
-- Run only the scoped validation assigned to your lane; do not run the full test suite unless explicitly assigned.
+${SUBAGENT_BOUNDARY_RULES}
+
+${REPORTING_INTEGRITY_SECTION}
 
 `;
 
@@ -163,7 +165,7 @@ export function createDelegateTaskTool(options?: DelegateTaskOptions) {
         wait_ms_before_async: {
           type: "number",
           description:
-            "Optional milliseconds (0-10000) to wait for fast completion/error before backgrounding the task",
+            "Milliseconds to wait for the task to finish before backgrounding it (500 to 10000). Set to a larger value (e.g. 5000-10000) for tasks expected to finish synchronously; set to 500 for tasks intended to run in the background.",
         },
         sessionID: {
           type: "string",

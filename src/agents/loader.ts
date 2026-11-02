@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import matter from "gray-matter";
+import { renderPromptSections } from "./shared-sections.js";
 
 export interface AgentPermissionRule {
   action: string;
@@ -68,7 +69,7 @@ export function parseAgentMarkdown(content: string, id: string): AgentDefinition
   const color = typeof data.color === "string" ? data.color : undefined;
   const steps = typeof data.steps === "number" ? data.steps : undefined;
   const model = data.model;
-  const system = parsed.content.trim();
+  const system = renderPromptSections(parsed.content.trim());
 
   // Normalize permissions to OpenCode 2 ruleset shape
   let permissions: AgentPermissionRule[] | undefined;

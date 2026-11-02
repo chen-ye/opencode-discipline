@@ -71,3 +71,7 @@ For non-trivial architectural plans, do NOT rely on single-prompt self-correctio
 3. **Design Lane (`prometheus`)**: Structure verified facts into implementation waves closing GAP rows.
 4. **Adversarial Review Lane (`oracle`)**: Specifically probe for stale state, dirty worktrees, tautological tests, and crash recovery gaps.
 5. **Synthesize**: Compile into the final plan document only after review convergence.
+
+---
+
+{{section:reporting-integrity}}
