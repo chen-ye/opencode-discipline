@@ -8,7 +8,7 @@ import type {
 } from "./types.js";
 import { createWriteExistingFileGuard } from "./guards/write-guard.js";
 import { createNotepadWriteGuard } from "./guards/notepad-write-guard.js";
-import { createToolOutputTruncator, transformToolResultText } from "./guards/output-truncator.js";
+import { transformToolResultText } from "./guards/output-truncator.js";
 import { createPrometheusGuard } from "./guards/prometheus-guard.js";
 import { createToolUsageGuard } from "./guards/tool-usage-guard.js";
 import { createBashGuard } from "./guards/bash-guard.js";
@@ -57,7 +57,6 @@ export type {
   PluginConfig,
   WriteGuardOptions,
   NotepadGuardOptions,
-  OutputTruncatorOptions,
   PrometheusRestrictionOptions,
   CodeModeGuardOptions,
   IntentGateOptions,
@@ -67,7 +66,7 @@ export type {
 
 export { createWriteExistingFileGuard } from "./guards/write-guard.js";
 export { createNotepadWriteGuard, isNotepadFilePath } from "./guards/notepad-write-guard.js";
-export { createToolOutputTruncator, transformToolResultText } from "./guards/output-truncator.js";
+export { transformToolResultText } from "./guards/output-truncator.js";
 export { createPrometheusGuard } from "./guards/prometheus-guard.js";
 export { createBashGuard, transformCommand, evaluateCommandSegment, splitCommandSegments, tokenizeCommand } from "./guards/bash-guard.js";
 export { createCodeModeGuard, inspectCodeModeFetch, tokenizeJsCode } from "./guards/codemode-guard.js";
@@ -194,9 +193,6 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
     workspaceRoot,
   });
   const notepadGuard = createNotepadWriteGuard({ enabled: config.notepadGuardEnabled });
-  const outputTruncator = createToolOutputTruncator(config.outputTruncatorLimit ?? 50_000, {
-    limit: config.outputTruncatorLimit,
-  });
   const prometheusGuard = createPrometheusGuard({ enabled: config.prometheusRestriction });
   const intentGate = createIntentGate({ enabled: config.intentGateEnabled });
   const compactionPreserver = createCompactionPreserver();
@@ -371,7 +367,6 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
         result: event.result ?? event.output,
       };
       writeGuard.afterToolExecute(target);
-      outputTruncator.afterToolExecute(target);
 
       const toolLower = event.tool.toLowerCase();
       if (toolLower === "shell" || toolLower === "bash") {

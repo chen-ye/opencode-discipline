@@ -134,7 +134,6 @@ export type CategoryModelMap = Partial<Record<BuiltinRoutingCategoryId, string>>
 export interface PluginConfig {
   writeGuardEnabled?: boolean | undefined;
   notepadGuardEnabled?: boolean | undefined;
-  outputTruncatorLimit?: number | undefined;
   prometheusRestriction?: boolean | undefined;
   intentGateEnabled?: boolean | undefined;
   bashGuardEnabled?: boolean | undefined;
@@ -167,11 +166,6 @@ export interface WriteGuardOptions {
   enabled?: boolean | undefined;
   allowedPaths?: string[] | undefined;
   blockedPaths?: string[] | undefined;
-}
-
-export interface OutputTruncatorOptions {
-  enabled?: boolean | undefined;
-  limit?: number | undefined;
 }
 
 export interface PrometheusRestrictionOptions {

@@ -44,7 +44,7 @@ describe("Tool Usage Guard", () => {
       expect(specialistCtx.result).toBe("Found 3 matches");
     }
 
-    // Orchestrator session 'ses_main' still has all 3 reminders available and supports dual v2 envelopes
+    // Orchestrator session 'ses_main' still has all 3 reminders available and appends a separate text part without mutating output or content[0]
     for (let i = 1; i <= 3; i++) {
       const v2Envelope = {
         output: { content: `Search output ${i}` },
@@ -56,9 +56,11 @@ describe("Tool Usage Guard", () => {
         agent: "sisyphus",
         result: v2Envelope,
       });
-      expect(v2Envelope.output.content).toContain("[Agent Usage Reminder]");
-      expect(v2Envelope.output.content).toContain('delegate via `subagent` with agent "explore"');
-      expect(v2Envelope.content[0]!.text).toContain("[Agent Usage Reminder]");
+      expect(v2Envelope.output.content).toBe(`Search output ${i}`);
+      expect(v2Envelope.content).toHaveLength(2);
+      expect(v2Envelope.content[0]!.text).toBe(`Search part ${i}`);
+      expect(v2Envelope.content[1]!.text).toContain("[Agent Usage Reminder]");
+      expect(v2Envelope.content[1]!.text).toContain('delegate via `subagent` with agent "explore"');
     }
 
     // 4th search in 'ses_main' is capped

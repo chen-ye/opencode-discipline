@@ -44,7 +44,7 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
     fs.rmSync(tmpDataDir, { recursive: true, force: true });
   });
 
-  it("augments native subagent (preserving Available subagents), refreshes categories in context hook, promotes wait_ms_before_async, and preserves advisories after truncation", async () => {
+  it("augments native subagent (preserving Available subagents), refreshes categories in context hook, promotes wait_ms_before_async, and appends advisories in execute.after", async () => {
     expect(plugin.id).toBe("opencode-discipline");
     expect("server" in (plugin as Record<string, unknown>)).toBe(false);
 
@@ -224,20 +224,20 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
     await new Promise((r) => setTimeout(r, 55));
     expect(nonPromoted).toEqual([]);
 
-    // execute.after: >50KB grep output is truncated once and STILL preserves [Agent Usage Reminder] at the tail
-    const oversizedGrepOutput = "match line\n".repeat(6_000);
+    // execute.after: grep output appends [Agent Usage Reminder] as a separate text block
+    const grepOutput = "match line\n".repeat(10);
     const grepAfterEvent = {
       tool: "grep",
       sessionID: "ses_orchestrator",
       agent: "sisyphus",
       result: {
-        content: [{ type: "text", text: oversizedGrepOutput }],
+        content: [{ type: "text", text: grepOutput }],
       },
     };
     await afterHookFn!(grepAfterEvent);
-    const finalGrepText = grepAfterEvent.result.content[0]!.text;
-    expect(finalGrepText).toContain("[Output truncated by guardrail:");
-    expect(finalGrepText).toContain("[Agent Usage Reminder]");
+    expect(grepAfterEvent.result.content).toHaveLength(2);
+    expect(grepAfterEvent.result.content[0]!.text).toBe(grepOutput);
+    expect(grepAfterEvent.result.content[1]!.text).toContain("[Agent Usage Reminder]");
 
     // execute.after: interactive prompt detection on shell tool
     const shellAfterEvent = {
@@ -248,7 +248,9 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
       },
     };
     await afterHookFn!(shellAfterEvent);
-    expect(shellAfterEvent.result.content[0]!.text).toContain(
+    expect(shellAfterEvent.result.content).toHaveLength(2);
+    expect(shellAfterEvent.result.content[0]!.text).toBe("Overwrite config? [y/N] ");
+    expect(shellAfterEvent.result.content[1]!.text).toContain(
       "[Interactive Stdin Prompt Detected: Command output ended with an interactive prompt. Re-run with non-interactive flags (e.g., --yes).]"
     );
 

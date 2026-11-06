@@ -79,37 +79,7 @@ describe("Tool Guards E2E and Unit Integration", () => {
     expect(fs.readFileSync(filePath, "utf8")).toBe("new content after read");
   }, 30_000);
 
-  it("Test 3 (Black-Box E2E): Output truncator caps tool output at 50KB limit in live session", async () => {
-    const largeFilePath = path.join(harness.workspaceDir, "large-output.txt");
-    const largeText = ("x".repeat(100) + "\n").repeat(650);
-    fs.writeFileSync(largeFilePath, largeText, "utf8");
-
-    const session = await harness.createSession({ title: "Output Truncator E2E" });
-    const sessionID = session.id;
-
-    harness.mockProvider.enqueueToolCall("read", { path: "large-output.txt" });
-    harness.mockProvider.enqueueText("File read finished");
-
-    await harness.promptSession(sessionID, "Read large-output.txt");
-    await fetch(`${harness.url}/api/experimental/session/${sessionID}/wait`, {
-      method: "POST",
-      headers: { Authorization: harness.authHeader },
-    });
-
-    const messages = await harness.getSessionMessages(sessionID);
-    const toolCalls = messages
-      .filter((m: any) => m.type === "assistant" && Array.isArray(m.content))
-      .flatMap((m: any) => m.content)
-      .filter((c: any) => c.type === "tool");
-
-    const readTool = toolCalls.find((c: any) => c.name === "read");
-    expect(readTool).toBeDefined();
-
-    const output = JSON.stringify(readTool.state);
-    expect(output).toContain("[Output truncated by guardrail:");
-  }, 30_000);
-
-  it("Test 4 (Black-Box E2E): Server restricts Prometheus agent from modifying non-markdown files", async () => {
+  it("Test 3 (Black-Box E2E): Server restricts Prometheus agent from modifying non-markdown files", async () => {
     const session = await harness.createSession({ title: "Prometheus Guard E2E", agent: "prometheus" });
     const sessionID = session.id;
 
