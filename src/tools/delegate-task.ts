@@ -7,6 +7,7 @@ import type {
   EffectiveRoutingConfig,
   OpenChamberModelRef,
   RoutingCategory,
+  RoutingCategoryId,
 } from "../types.js";
 import { SUBAGENT_BOUNDARY_RULES, REPORTING_INTEGRITY_SECTION } from "../agents/shared-sections.js";
 
@@ -61,12 +62,19 @@ export const BUILTIN_ROUTING_CATEGORIES: ReadonlyArray<{
   },
 ]);
 
-export const AGENT_DEFAULT_ROUTING_CATEGORY: Readonly<Record<string, BuiltinRoutingCategoryId>> = Object.freeze({
+export const AGENT_DEFAULT_ROUTING_CATEGORY: Readonly<Record<string, RoutingCategoryId>> = Object.freeze({
   explore: "research",
   librarian: "research",
-  oracle: "hard",
-  metis: "hard",
-  momus: "hard",
+  architect: "hard",
+  analyst: "hard",
+  critic: "hard",
+  designer: "visual-design",
+  reviewer: "review",
+});
+
+const AGENT_FALLBACK_ROUTING_CATEGORY: Readonly<Record<string, BuiltinRoutingCategoryId>> = Object.freeze({
+  designer: "hard",
+  reviewer: "hard",
 });
 
 function isPlainObject(val: unknown): val is Record<string, unknown> {
@@ -328,7 +336,8 @@ export function resolveSubagentRouting(
   }
 
   if (requestedAgent) {
-    const defaultCategoryId = AGENT_DEFAULT_ROUTING_CATEGORY[requestedAgent.toLowerCase()];
+    const agentKey = requestedAgent.toLowerCase();
+    const defaultCategoryId = AGENT_DEFAULT_ROUTING_CATEGORY[agentKey];
     if (defaultCategoryId) {
       const defaultCat = routingConfig.enabled
         ? findMatchingCategory(defaultCategoryId, routingConfig.categories)
@@ -340,6 +349,30 @@ export function resolveSubagentRouting(
           agent: requestedAgent,
           ...(defaultCat ? { matchedCategory: defaultCat } : {}),
         };
+      }
+      if (!defaultCat) {
+        const fallbackCatId = AGENT_FALLBACK_ROUTING_CATEGORY[agentKey];
+        if (fallbackCatId) {
+          const fallbackCat = routingConfig.enabled
+            ? findMatchingCategory(fallbackCatId, routingConfig.categories)
+            : undefined;
+          const fallbackOverride = resolveCategoryOverrideModel(fallbackCatId, input.categoryModels);
+          if (fallbackOverride) {
+            return {
+              model: fallbackOverride,
+              agent: requestedAgent,
+              ...(fallbackCat ? { matchedCategory: fallbackCat } : {}),
+            };
+          }
+          if (routingConfig.enabled) {
+            const targetRef = fallbackCat?.model ?? routingConfig.fallback;
+            return {
+              ...(targetRef ? { model: formatModelRef(targetRef) } : {}),
+              agent: requestedAgent,
+              ...(fallbackCat ? { matchedCategory: fallbackCat } : {}),
+            };
+          }
+        }
       }
       if (routingConfig.enabled) {
         const targetRef = defaultCat?.model ?? routingConfig.fallback;
@@ -387,7 +420,7 @@ export function buildAugmentedSubagentInputSchema(): Record<string, unknown> {
       agent: {
         type: "string",
         description:
-          "The type of specialized agent to use for this task (e.g., explore, librarian, oracle, metis, momus, general). Optional when category is provided.",
+          "The type of specialized agent to use for this task (e.g., explore, librarian, architect, analyst, critic, designer, reviewer, general). Optional when category is provided.",
       },
       category: {
         type: "string",
@@ -405,7 +438,7 @@ export function buildAugmentedSubagentInputSchema(): Record<string, unknown> {
       skills: {
         type: "array",
         items: { type: "string" },
-        description: "Optional list of workspace skill IDs to resolve and inject into the subagent prompt.",
+        description: "Optional list of skill IDs (workspace or global) to resolve and inject into the subagent prompt.",
       },
       model: {
         type: "string",
@@ -432,20 +465,155 @@ export function buildAugmentedSubagentInputSchema(): Record<string, unknown> {
   };
 }
 
-export function resolveSkillMarkdown(skillName: string, workspaceRoot: string = process.cwd()): string | null {
+export interface SkillResolutionOptions {
+  homeDir?: string | undefined;
+  opencodeConfigDir?: string | undefined;
+  claudeSkillsEnabled?: boolean | undefined;
+  projectSkillsEnabled?: boolean | undefined;
+}
+
+function isTruthyEnvFlag(val: string | undefined): boolean {
+  if (!val) return false;
+  const lower = val.trim().toLowerCase();
+  return lower === "1" || lower === "true";
+}
+
+function isRegularFile(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function realPathOrResolved(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function collectProjectSkillRoots(
+  workspaceRoot: string,
+  stopBoundaries: ReadonlySet<string>,
+  projectSkillsEnabled: boolean
+): string[] {
+  if (!projectSkillsEnabled) {
+    return [];
+  }
+
+  const dirs: string[] = [];
+  let current = path.resolve(workspaceRoot);
+
+  while (true) {
+    const canonical = realPathOrResolved(current);
+    if (stopBoundaries.has(canonical)) break;
+    dirs.push(current);
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+
+  return dirs;
+}
+
+function readSkillFromDirectory(baseDir: string, skillName: string): string | null {
+  const resolvedBase = path.resolve(baseDir);
+  const dirCandidate = path.resolve(resolvedBase, skillName, "SKILL.md");
+  if (dirCandidate.startsWith(resolvedBase + path.sep) && isRegularFile(dirCandidate)) {
+    try {
+      return fs.readFileSync(dirCandidate, "utf8");
+    } catch {}
+  }
+
+  if (!isRegularFile(path.join(resolvedBase, "SKILL.md"))) {
+    const fileCandidate = path.resolve(resolvedBase, `${skillName}.md`);
+    if (fileCandidate.startsWith(resolvedBase + path.sep) && isRegularFile(fileCandidate)) {
+      try {
+        return fs.readFileSync(fileCandidate, "utf8");
+      } catch {}
+    }
+  }
+
+  return null;
+}
+
+export function resolveSkillMarkdown(
+  skillName: string,
+  workspaceRoot: string = process.cwd(),
+  options?: SkillResolutionOptions
+): string | null {
   const trimmed = skillName.trim();
   if (!/^[a-zA-Z0-9._-]+$/.test(trimmed) || trimmed === "." || trimmed === "..") {
     return null;
   }
 
-  for (const subDir of [path.join(".agents", "skills"), path.join(".opencode", "skills")]) {
-    const baseDir = path.resolve(workspaceRoot, subDir);
-    const candidate = path.resolve(baseDir, trimmed, "SKILL.md");
-    if (candidate.startsWith(baseDir + path.sep) && fs.existsSync(candidate)) {
-      try {
-        return fs.readFileSync(candidate, "utf8");
-      } catch {}
+  const homeDir =
+    asNonEmptyString(options?.homeDir) ??
+    asNonEmptyString(process.env.OPENCODE_TEST_HOME) ??
+    os.homedir();
+
+  const explicitConfigDir =
+    asNonEmptyString(options?.opencodeConfigDir) ??
+    asNonEmptyString(process.env.OPENCODE_CONFIG_DIR);
+  const xdgConfigHome = asNonEmptyString(process.env.XDG_CONFIG_HOME);
+  const opencodeConfigDir = explicitConfigDir
+    ? path.resolve(explicitConfigDir)
+    : homeDir
+      ? path.join(xdgConfigHome ? path.resolve(xdgConfigHome) : path.join(homeDir, ".config"), "opencode")
+      : undefined;
+
+  const stopBoundaries = new Set<string>();
+  if (homeDir) stopBoundaries.add(realPathOrResolved(homeDir));
+  if (opencodeConfigDir) stopBoundaries.add(realPathOrResolved(opencodeConfigDir));
+  const sysTmp = os.tmpdir();
+  if (sysTmp) stopBoundaries.add(realPathOrResolved(sysTmp));
+
+  const projectSkillsEnabled =
+    options?.projectSkillsEnabled ??
+    !(
+      isTruthyEnvFlag(process.env.OPENCODE_CONFIG_PROJECT_DISABLE) ||
+      isTruthyEnvFlag(process.env.OPENCODE_DISABLE_PROJECT_CONFIG)
+    );
+  const claudeSkillsEnabled =
+    options?.claudeSkillsEnabled ??
+    !(
+      isTruthyEnvFlag(process.env.OPENCODE_DISABLE_CLAUDE_CODE) ||
+      isTruthyEnvFlag(process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS)
+    );
+
+  const projectAncestors = collectProjectSkillRoots(workspaceRoot, stopBoundaries, projectSkillsEnabled);
+
+  const searchDirs: string[] = [];
+
+  for (const ancestor of projectAncestors) {
+    searchDirs.push(path.join(ancestor, ".opencode", "skills"));
+    searchDirs.push(path.join(ancestor, ".opencode", "skill"));
+  }
+  if (opencodeConfigDir) {
+    searchDirs.push(path.join(opencodeConfigDir, "skills"));
+    searchDirs.push(path.join(opencodeConfigDir, "skill"));
+  }
+  for (const ancestor of projectAncestors) {
+    searchDirs.push(path.join(ancestor, ".agents", "skills"));
+  }
+  if (homeDir) {
+    searchDirs.push(path.join(homeDir, ".agents", "skills"));
+  }
+  if (claudeSkillsEnabled) {
+    for (const ancestor of projectAncestors) {
+      searchDirs.push(path.join(ancestor, ".claude", "skills"));
     }
+    if (homeDir) {
+      searchDirs.push(path.join(homeDir, ".claude", "skills"));
+    }
+  }
+
+  for (const dir of searchDirs) {
+    const content = readSkillFromDirectory(dir, trimmed);
+    if (content !== null) return content;
   }
 
   return null;
@@ -460,7 +628,8 @@ export function prepareSubagentPrompt(
   skills: string[] = [],
   workspaceRoot: string = process.cwd(),
   categoryContext?: { id: string; name: string; description: string } | undefined,
-  includeNotepadDirective: boolean = true
+  includeNotepadDirective: boolean = true,
+  skillOptions?: SkillResolutionOptions
 ): { finalPrompt: string; skillsApplied: string[] } {
   const skillsApplied: string[] = [];
   const skillContents: string[] = [];
@@ -470,7 +639,7 @@ export function prepareSubagentPrompt(
       skillsApplied.push(skillName);
       continue;
     }
-    const content = resolveSkillMarkdown(skillName, workspaceRoot);
+    const content = resolveSkillMarkdown(skillName, workspaceRoot, skillOptions);
     if (content !== null) {
       skillsApplied.push(skillName);
       skillContents.push(`[SKILL: ${skillName}]\n${content}`);
@@ -509,6 +678,8 @@ export interface EnrichSubagentOptions {
   openchamberDataDir?: string | undefined;
   routingConfig?: EffectiveRoutingConfig | undefined;
   backgroundFlipArmed?: boolean | undefined;
+  homeDir?: string | undefined;
+  opencodeConfigDir?: string | undefined;
 }
 
 export function enrichSubagentArgs(
@@ -563,7 +734,11 @@ export function enrichSubagentArgs(
       skills,
       workspaceRoot,
       decision.matchedCategory,
-      !isResume
+      !isResume,
+      {
+        homeDir: options?.homeDir,
+        opencodeConfigDir: options?.opencodeConfigDir,
+      }
     );
     args.prompt = finalPrompt;
   }

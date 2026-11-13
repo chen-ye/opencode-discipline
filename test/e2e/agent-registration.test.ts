@@ -12,10 +12,10 @@ describe("Agent Registration Black-Box E2E Tests", () => {
     await harness.dispose();
   });
 
-  it("Test 1: Sisyphus is registered as primary agent and injects its orchestrator system prompt into live session", async () => {
+  it("Test 1: Orchestrator is registered as primary agent and injects its orchestrator system prompt into live session", async () => {
     const session = await harness.createSession({
-      agent: "sisyphus",
-      title: "Sisyphus E2E Session",
+      agent: "orchestrator",
+      title: "Orchestrator E2E Session",
     });
     expect(session).toBeDefined();
     expect(session.id).toBeDefined();
@@ -36,15 +36,15 @@ describe("Agent Registration Black-Box E2E Tests", () => {
     const systemMessage = messages.find((m: any) => m.role === "system");
 
     expect(systemMessage).toBeDefined();
-    expect(systemMessage.content).toContain("Sisyphus — Orchestrator & Execution Lead");
+    expect(systemMessage.content).toContain("Orchestrator — Lead Orchestration & Execution Agent");
     expect(systemMessage.content).toContain("Intent Gate");
     expect(systemMessage.content).toContain("6-Section Delegation Prompt Contract");
   }, 30_000);
 
-  it("Test 2: Prometheus is registered as primary agent and injects its strategic planning prompt into live session", async () => {
+  it("Test 2: Planner is registered as primary agent and injects its strategic planning prompt into live session", async () => {
     const session = await harness.createSession({
-      agent: "prometheus",
-      title: "Prometheus E2E Session",
+      agent: "planner",
+      title: "Planner E2E Session",
     });
     expect(session).toBeDefined();
     expect(session.id).toBeDefined();
@@ -65,11 +65,11 @@ describe("Agent Registration Black-Box E2E Tests", () => {
     const systemMessage = messages.find((m: any) => m.role === "system");
 
     expect(systemMessage).toBeDefined();
-    expect(systemMessage.content).toContain("Prometheus — Strategic Planning & Specification Agent");
+    expect(systemMessage.content).toContain("Planner — Strategic Planning & Specification Agent");
     expect(systemMessage.content).toContain("The Markdown-Only Invariant");
   }, 30_000);
 
-  it("Test 3: Explore and Oracle subagents are registered with their respective specialist prompts", async () => {
+  it("Test 3: Explore and Architect subagents are registered with their respective specialist prompts", async () => {
     // 1. Explore subagent session
     const exploreSession = await harness.createSession({
       agent: "explore",
@@ -94,27 +94,27 @@ describe("Agent Registration Black-Box E2E Tests", () => {
     expect(exploreSys).toBeDefined();
     expect(exploreSys.content).toContain("Explore — Codebase Search & Reconnaissance Agent");
 
-    // 2. Oracle subagent session
-    const oracleSession = await harness.createSession({
-      agent: "oracle",
-      title: "Oracle Subagent E2E",
+    // 2. Architect subagent session
+    const architectSession = await harness.createSession({
+      agent: "architect",
+      title: "Architect Subagent E2E",
     });
-    expect(oracleSession).toBeDefined();
+    expect(architectSession).toBeDefined();
 
     harness.mockProvider.enqueueText("Analysis of architectural tradeoffs complete");
-    await harness.promptSession(oracleSession.id, "Analyze the race condition in the state machine");
+    await harness.promptSession(architectSession.id, "Analyze the race condition in the state machine");
 
-    await fetch(`${harness.url}/api/experimental/session/${oracleSession.id}/wait`, {
+    await fetch(`${harness.url}/api/experimental/session/${architectSession.id}/wait`, {
       method: "POST",
       headers: { Authorization: harness.authHeader },
     });
 
     const allRequests = harness.mockProvider.getRecordedRequests();
-    const oracleSys = (allRequests[allRequests.length - 1].body as any)?.messages?.find(
+    const architectSys = (allRequests[allRequests.length - 1].body as any)?.messages?.find(
       (m: any) => m.role === "system"
     );
-    expect(oracleSys).toBeDefined();
-    expect(oracleSys.content).toContain("Oracle — Deep Reasoning Consultation Agent");
+    expect(architectSys).toBeDefined();
+    expect(architectSys.content).toContain("Architect — Deep Reasoning & Architecture Consultation Agent");
   }, 30_000);
 
   it("Test 4: Native subagent call resolves custom and built-in categories from OpenChamber routing.json on the primary pathway", async () => {
@@ -145,7 +145,7 @@ describe("Agent Registration Black-Box E2E Tests", () => {
 
     try {
       const parentSession = await routedHarness.createSession({
-        agent: "sisyphus",
+        agent: "orchestrator",
         title: "Subagent Routing E2E",
       });
 

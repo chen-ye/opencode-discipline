@@ -130,7 +130,7 @@ describe("OpenChamber routing & augmented subagent module", () => {
     });
     expect(buildAugmentedSubagentDescription(disabledConfig)).not.toContain("Available routing categories:");
     expect(resolveSubagentRouting({ category: "implement" }, disabledConfig)).toEqual({});
-    expect(resolveSubagentRouting({ agent: "oracle" }, disabledConfig)).toEqual({ agent: "oracle" });
+    expect(resolveSubagentRouting({ agent: "architect" }, disabledConfig)).toEqual({ agent: "architect" });
   });
 
   it("falls back to settings.json model preferences when routing.json has no fallback model", () => {
@@ -196,13 +196,49 @@ describe("OpenChamber routing & augmented subagent module", () => {
     expect(exploreDefault.agent).toBe("explore");
     expect(exploreDefault.matchedCategory?.id).toBe("research");
 
-    const oracleDefault = resolveSubagentRouting({ agent: "oracle" }, config);
-    expect(oracleDefault.model).toBe("openai/gpt-4o#high");
-    expect(oracleDefault.agent).toBe("oracle");
-    expect(oracleDefault.matchedCategory?.id).toBe("hard");
+    const architectDefault = resolveSubagentRouting({ agent: "architect" }, config);
+    expect(architectDefault.model).toBe("openai/gpt-4o#high");
+    expect(architectDefault.agent).toBe("architect");
+    expect(architectDefault.matchedCategory?.id).toBe("hard");
+
+    // Designer and reviewer fall back to hard when visual-design / review custom categories are absent,
+    // and resolve to those custom categories when present in routing.json.
+    const designerFallback = resolveSubagentRouting({ agent: "designer" }, config);
+    expect(designerFallback.model).toBe("openai/gpt-4o#high");
+    expect(designerFallback.agent).toBe("designer");
+    expect(designerFallback.matchedCategory?.id).toBe("hard");
+
+    const customVisualAndReviewConfig = parseOpenChamberRouting({
+      enabled: true,
+      fallback: { model: { providerID: "openai", modelID: "gpt-4o-mini" }, variant: "low" },
+      categories: {
+        hard: { model: { providerID: "openai", modelID: "gpt-4o" }, variant: "high" },
+        "visual-design": {
+          name: "Visual Design",
+          description: "UI and spatial design",
+          model: { providerID: "google", modelID: "gemini-4-carbon" },
+          variant: "high",
+          agent: "designer",
+        },
+        review: {
+          name: "Review",
+          description: "Thorough code review",
+          model: { providerID: "google", modelID: "gemini-4-carbon" },
+          variant: "high",
+          agent: "reviewer",
+        },
+      },
+    });
+    const designerCustom = resolveSubagentRouting({ agent: "designer" }, customVisualAndReviewConfig);
+    expect(designerCustom.model).toBe("google/gemini-4-carbon#high");
+    expect(designerCustom.matchedCategory?.id).toBe("visual-design");
+
+    const reviewerCustom = resolveSubagentRouting({ agent: "reviewer" }, customVisualAndReviewConfig);
+    expect(reviewerCustom.model).toBe("google/gemini-4-carbon#high");
+    expect(reviewerCustom.matchedCategory?.id).toBe("review");
   });
 
-  it("builds augmented subagent description, refreshes categories while preserving Available subagents, and confines skill resolution to workspace skills directories", () => {
+  it("builds augmented subagent description, refreshes categories while preserving Available subagents, and rejects path traversal in skill resolution", () => {
     const initialConfig = parseOpenChamberRouting({
       categories: {
         "custom-audit": {
@@ -220,7 +256,7 @@ describe("OpenChamber routing & augmented subagent module", () => {
       "- custom-audit (Security Audit): Check auth and boundary invariants."
     );
 
-    const withHostSubagents = `${baseDesc}\n\nAvailable subagents:\n- explore: Fast codebase search\n- oracle: Deep reasoning`;
+    const withHostSubagents = `${baseDesc}\n\nAvailable subagents:\n- explore: Fast codebase search\n- architect: Deep reasoning`;
 
     const updatedConfig = parseOpenChamberRouting({
       categories: {
@@ -294,7 +330,7 @@ describe("OpenChamber routing & augmented subagent module", () => {
 
     // Resuming an existing child session via sessionID without agent does not overwrite agent to "general" or re-inject notepad directive
     const resumeArgs: Record<string, unknown> = {
-      sessionID: "ses_existing_oracle",
+      sessionID: "ses_existing_architect",
       description: "Follow up on race condition",
       prompt: "Check line 42 as well.",
     };
@@ -318,5 +354,104 @@ describe("OpenChamber routing & augmented subagent module", () => {
       description: "Ordinary engineering work",
     });
     expect(secondPrep.finalPrompt).toBe(firstPrep.finalPrompt);
+  });
+
+  it("resolves global and symlinked skills in OpenCode v2 precedence order and supports root .md skills", () => {
+    const fakeHome = path.join(tmpDir, "fake-home");
+    const fakeOpencodeConfig = path.join(fakeHome, ".config", "opencode");
+    const externalStore = path.join(tmpDir, "external-gemini-skills");
+    const workspaceRoot = path.join(tmpDir, "repo", "packages", "web");
+    fs.mkdirSync(workspaceRoot, { recursive: true });
+
+    // Symlinked global skills chain: ~/.config/opencode/skills -> ~/.agents/skills -> externalStore
+    const externalThermosDir = path.join(externalStore, "thermo-nuclear-review");
+    fs.mkdirSync(externalThermosDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(externalThermosDir, "SKILL.md"),
+      "# Thermo Nuclear Review\nGlobal symlinked rubric.",
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(externalStore, "flat-global.md"),
+      "# Flat Global Skill\nRoot markdown skill.",
+      "utf8"
+    );
+
+    fs.mkdirSync(path.join(fakeHome, ".agents"), { recursive: true });
+    fs.symlinkSync(externalStore, path.join(fakeHome, ".agents", "skills"));
+    fs.mkdirSync(fakeOpencodeConfig, { recursive: true });
+    fs.symlinkSync(path.join(fakeHome, ".agents", "skills"), path.join(fakeOpencodeConfig, "skills"));
+
+    // Claude global fallback (lowest precedence, gated by claudeSkillsEnabled / OPENCODE_DISABLE_CLAUDE_CODE*)
+    const claudeSkillDir = path.join(fakeHome, ".claude", "skills", "claude-only");
+    fs.mkdirSync(claudeSkillDir, { recursive: true });
+    fs.writeFileSync(path.join(claudeSkillDir, "SKILL.md"), "# Claude Fallback Skill", "utf8");
+
+    // ~/.agents/skills remains active even when Claude compatibility is disabled
+    const agentsOnlyDir = path.join(externalStore, "agents-global-only");
+    fs.mkdirSync(agentsOnlyDir, { recursive: true });
+    fs.writeFileSync(path.join(agentsOnlyDir, "SKILL.md"), "# Agents Global Skill", "utf8");
+
+    const skillOpts = {
+      homeDir: fakeHome,
+      opencodeConfigDir: fakeOpencodeConfig,
+      claudeSkillsEnabled: true,
+      projectSkillsEnabled: true,
+    };
+
+    expect(resolveSkillMarkdown("thermo-nuclear-review", workspaceRoot, skillOpts)).toBe(
+      "# Thermo Nuclear Review\nGlobal symlinked rubric."
+    );
+    expect(resolveSkillMarkdown("flat-global", workspaceRoot, skillOpts)).toBe(
+      "# Flat Global Skill\nRoot markdown skill."
+    );
+    expect(resolveSkillMarkdown("claude-only", workspaceRoot, skillOpts)).toBe("# Claude Fallback Skill");
+    expect(
+      resolveSkillMarkdown("claude-only", workspaceRoot, { ...skillOpts, claudeSkillsEnabled: false })
+    ).toBeNull();
+    expect(
+      resolveSkillMarkdown("agents-global-only", workspaceRoot, { ...skillOpts, claudeSkillsEnabled: false })
+    ).toBe("# Agents Global Skill");
+
+    // Precedence check: ancestor/workspace .agents/skills is overridden by global .config/opencode/skills,
+    // while workspace/ancestor .opencode/skills overrides global .config/opencode/skills.
+    const repoRoot = path.join(tmpDir, "repo");
+    const repoAgentsOverride = path.join(repoRoot, ".agents", "skills", "thermo-nuclear-review");
+    fs.mkdirSync(repoAgentsOverride, { recursive: true });
+    fs.writeFileSync(path.join(repoAgentsOverride, "SKILL.md"), "# Repo .agents version", "utf8");
+    expect(resolveSkillMarkdown("thermo-nuclear-review", workspaceRoot, skillOpts)).toBe(
+      "# Thermo Nuclear Review\nGlobal symlinked rubric."
+    );
+
+    const repoOpencodeOverride = path.join(repoRoot, ".opencode", "skills", "thermo-nuclear-review");
+    fs.mkdirSync(repoOpencodeOverride, { recursive: true });
+    fs.writeFileSync(path.join(repoOpencodeOverride, "SKILL.md"), "# Repo .opencode override", "utf8");
+    expect(resolveSkillMarkdown("thermo-nuclear-review", workspaceRoot, skillOpts)).toBe(
+      "# Repo .opencode override"
+    );
+
+    const pkgOpencodeOverride = path.join(workspaceRoot, ".opencode", "skills", "thermo-nuclear-review");
+    fs.mkdirSync(pkgOpencodeOverride, { recursive: true });
+    fs.writeFileSync(path.join(pkgOpencodeOverride, "SKILL.md"), "# Package .opencode override", "utf8");
+    expect(resolveSkillMarkdown("thermo-nuclear-review", workspaceRoot, skillOpts)).toBe(
+      "# Package .opencode override"
+    );
+
+    // enrichSubagentArgs forwards homeDir/opencodeConfigDir and injects global skills even under OPENCODE_DISABLE_CLAUDE_CODE
+    const args: Record<string, unknown> = {
+      agent: "architect",
+      skills: ["agents-global-only"],
+      description: "Run review",
+      prompt: "Audit diff.",
+      background: false,
+    };
+    enrichSubagentArgs(args, {
+      workspaceRoot,
+      openchamberDataDir: dataDir,
+      homeDir: fakeHome,
+      opencodeConfigDir: fakeOpencodeConfig,
+    });
+    expect(args.prompt).toContain("[SKILL: agents-global-only]\n# Agents Global Skill");
+    expect(args.background).toBe(false);
   });
 });

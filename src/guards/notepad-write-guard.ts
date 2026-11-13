@@ -4,7 +4,6 @@ import type { ToolExecuteContext } from "./write-guard.js";
 
 const DEFAULT_NOTEPAD_DIRS = [
   path.normalize(".omo/notepads"),
-  path.normalize(".sisyphus/notepads"),
 ] as const;
 
 export function isNotepadFilePath(

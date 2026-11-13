@@ -1,6 +1,6 @@
 import { describe, it, expect } from "bun:test";
-import { parseAgentMarkdown, loadBuiltinAgents, sanitizeFrontmatter } from "../../src/agents/loader";
-import { setup } from "../../src/index";
+import { parseAgentMarkdown, loadBuiltinAgents, sanitizeFrontmatter } from "../../src/agents/loader.js";
+import { setup } from "../../src/index.js";
 
 describe("Agent Loader (`src/agents/loader.ts`)", () => {
   it("parses valid markdown frontmatter with YAML metadata", () => {
@@ -58,90 +58,80 @@ Prompt body`;
     expect(agent.system).toBe("Prompt body");
   });
 
-  it("loads builtin agent markdown templates from templates/.agents", async () => {
+  it("loads all 11 self-describing builtin agent markdown templates from templates/.agents", async () => {
     const agents = await loadBuiltinAgents();
-    expect(agents.length).toBeGreaterThanOrEqual(8);
+    expect(agents.map((a) => a.id).sort()).toEqual([
+      "analyst",
+      "architect",
+      "critic",
+      "designer",
+      "executor",
+      "explore",
+      "librarian",
+      "orchestrator",
+      "planner",
+      "reviewer",
+      "thermos-reviewer",
+    ]);
 
-    const sisyphus = agents.find((a) => a.id === "sisyphus");
-    expect(sisyphus).toBeDefined();
-    expect(sisyphus?.name).toBe("Sisyphus");
-    expect(sisyphus?.mode).toBe("primary");
-    expect(sisyphus?.hidden).toBe(false);
-    expect(sisyphus?.system).toContain("Sisyphus — Orchestrator & Execution Lead");
+    const orchestrator = agents.find((a) => a.id === "orchestrator");
+    expect(orchestrator?.name).toBe("Orchestrator");
+    expect(orchestrator?.mode).toBe("primary");
+    expect(orchestrator?.hidden).toBe(false);
+    expect(orchestrator?.system).toContain("Orchestrator — Lead Orchestration & Execution Agent");
 
-    const prometheus = agents.find((a) => a.id === "prometheus");
-    expect(prometheus).toBeDefined();
-    expect(prometheus?.name).toBe("Prometheus");
-    expect(prometheus?.mode).toBe("primary");
-    expect(prometheus?.hidden).toBe(false);
-    expect(prometheus?.system).toContain("Prometheus — Strategic Planning");
+    const planner = agents.find((a) => a.id === "planner");
+    expect(planner?.name).toBe("Planner");
+    expect(planner?.mode).toBe("primary");
+    expect(planner?.hidden).toBe(false);
+    expect(planner?.system).toContain("Planner — Strategic Planning & Specification Agent");
 
-    const explore = agents.find((a) => a.id === "explore");
-    expect(explore).toBeDefined();
-    expect(explore?.name).toBe("Explore");
-    expect(explore?.mode).toBe("subagent");
-    expect(explore?.permissions).toEqual([
+    const executor = agents.find((a) => a.id === "executor");
+    expect(executor?.name).toBe("Executor");
+    expect(executor?.mode).toBe("primary");
+    expect(executor?.hidden).toBe(false);
+    expect(executor?.system).toContain("Executor — Master Orchestration & Execution Driver");
+
+    const thermosReviewer = agents.find((a) => a.id === "thermos-reviewer");
+    expect(thermosReviewer?.name).toBe("Thermos Reviewer");
+    expect(thermosReviewer?.mode).toBe("primary");
+    expect(thermosReviewer?.model).toBe("google/gemini-4-carbon#high");
+    expect(thermosReviewer?.permissions).toEqual([
       { action: "write", resource: "*", effect: "deny" },
       { action: "edit", resource: "*", effect: "deny" },
     ]);
 
-    const oracle = agents.find((a) => a.id === "oracle");
-    expect(oracle).toBeDefined();
-    expect(oracle?.name).toBe("Oracle");
-    expect(oracle?.mode).toBe("subagent");
-    expect(oracle?.permissions).toEqual([
-      { action: "write", resource: "*", effect: "deny" },
-      { action: "edit", resource: "*", effect: "deny" },
-    ]);
+    for (const subId of ["explore", "librarian", "architect", "analyst", "critic", "reviewer"] as const) {
+      const sub = agents.find((a) => a.id === subId);
+      expect(sub?.mode).toBe("subagent");
+      expect(sub?.permissions).toEqual([
+        { action: "write", resource: "*", effect: "deny" },
+        { action: "edit", resource: "*", effect: "deny" },
+      ]);
+    }
 
-    const atlas = agents.find((a) => a.id === "atlas");
-    expect(atlas).toBeDefined();
-    expect(atlas?.name).toBe("Atlas");
-    expect(atlas?.mode).toBe("primary");
-    expect(atlas?.hidden).toBe(false);
-    expect(atlas?.system).toContain("Atlas — Master Orchestration");
+    const designer = agents.find((a) => a.id === "designer");
+    expect(designer?.name).toBe("Designer");
+    expect(designer?.mode).toBe("subagent");
+    expect(designer?.permissions).toBeUndefined();
 
-    const metis = agents.find((a) => a.id === "metis");
-    expect(metis).toBeDefined();
-    expect(metis?.name).toBe("Metis");
-    expect(metis?.mode).toBe("subagent");
-    expect(metis?.permissions).toEqual([
-      { action: "write", resource: "*", effect: "deny" },
-      { action: "edit", resource: "*", effect: "deny" },
-    ]);
-
-    const momus = agents.find((a) => a.id === "momus");
-    expect(momus).toBeDefined();
-    expect(momus?.name).toBe("Momus");
-    expect(momus?.mode).toBe("subagent");
-    expect(momus?.permissions).toEqual([
-      { action: "write", resource: "*", effect: "deny" },
-      { action: "edit", resource: "*", effect: "deny" },
-    ]);
-
-    const librarian = agents.find((a) => a.id === "librarian");
-    expect(librarian).toBeDefined();
-    expect(librarian?.name).toBe("Librarian");
-    expect(librarian?.mode).toBe("subagent");
-    expect(librarian?.permissions).toEqual([
-      { action: "write", resource: "*", effect: "deny" },
-      { action: "edit", resource: "*", effect: "deny" },
-    ]);
-
-    // Verify shared section template expansion across all builtin agents
     for (const agent of agents) {
       expect(agent.system).not.toContain("{{section:");
       expect(agent.system).toContain("<reporting-integrity>");
       expect(agent.system).toContain("Maintain documentation integrity.");
     }
-    expect(sisyphus?.system).toContain("DO NOTHING ELSE.");
-    expect(atlas?.system).toContain("DO NOTHING ELSE.");
-    expect(oracle?.system).toContain("A `<user_request>` block is the user's own words");
+    expect(orchestrator?.system).toContain("DO NOTHING ELSE.");
+    expect(executor?.system).toContain("DO NOTHING ELSE.");
+    expect(architectPrompt(agents)).toContain("A `<user_request>` block is the user's own words");
   });
 });
 
-describe("Agent Registration in OpenCode 2 (`setup`) and OpenCode 1 (`server`)", () => {
-  it("registers builtin agents via ctx.agent.transform in OpenCode 2 setup", async () => {
+function architectPrompt(agents: Awaited<ReturnType<typeof loadBuiltinAgents>>): string {
+  return agents.find((a) => a.id === "architect")?.system ?? "";
+}
+
+describe("Agent Registration in OpenCode v2 (`setup`)", () => {
+  it("registers builtin agents via ctx.agent.transform in OpenCode v2 setup", async () => {
     const updatedAgents = new Map<string, any>();
 
     const mockEditor = {
@@ -163,35 +153,20 @@ describe("Agent Registration in OpenCode 2 (`setup`) and OpenCode 1 (`server`)",
 
     await setup(mockCtx);
 
-    expect(updatedAgents.has("sisyphus")).toBe(true);
-    const sisyphus = updatedAgents.get("sisyphus");
-    expect(sisyphus.mode).toBe("primary");
-    expect(sisyphus.name).toBe("Sisyphus");
-    expect(sisyphus.system).toContain("Sisyphus");
+    expect(updatedAgents.get("orchestrator")?.mode).toBe("primary");
+    expect(updatedAgents.get("orchestrator")?.name).toBe("Orchestrator");
+    expect(updatedAgents.get("planner")?.mode).toBe("primary");
+    expect(updatedAgents.get("planner")?.name).toBe("Planner");
+    expect(updatedAgents.get("executor")?.mode).toBe("primary");
+    expect(updatedAgents.get("executor")?.name).toBe("Executor");
 
-    expect(updatedAgents.has("prometheus")).toBe(true);
-    const prometheus = updatedAgents.get("prometheus");
-    expect(prometheus.mode).toBe("primary");
-    expect(prometheus.name).toBe("Prometheus");
-
-    expect(updatedAgents.has("explore")).toBe(true);
-    const explore = updatedAgents.get("explore");
-    expect(explore.mode).toBe("subagent");
-
-    expect(updatedAgents.has("oracle")).toBe(true);
-    const oracle = updatedAgents.get("oracle");
-    expect(oracle.mode).toBe("subagent");
-
-    expect(updatedAgents.has("atlas")).toBe(true);
-    expect(updatedAgents.get("atlas").mode).toBe("primary");
-
-    expect(updatedAgents.has("metis")).toBe(true);
-    expect(updatedAgents.get("metis").mode).toBe("subagent");
-
-    expect(updatedAgents.has("momus")).toBe(true);
-    expect(updatedAgents.get("momus").mode).toBe("subagent");
-
-    expect(updatedAgents.has("librarian")).toBe(true);
-    expect(updatedAgents.get("librarian").mode).toBe("subagent");
+    expect(updatedAgents.get("explore")?.mode).toBe("subagent");
+    expect(updatedAgents.get("librarian")?.mode).toBe("subagent");
+    expect(updatedAgents.get("architect")?.mode).toBe("subagent");
+    expect(updatedAgents.get("analyst")?.mode).toBe("subagent");
+    expect(updatedAgents.get("critic")?.mode).toBe("subagent");
+    expect(updatedAgents.get("designer")?.mode).toBe("subagent");
+    expect(updatedAgents.get("reviewer")?.mode).toBe("subagent");
+    expect(updatedAgents.get("thermos-reviewer")?.mode).toBe("primary");
   });
 });

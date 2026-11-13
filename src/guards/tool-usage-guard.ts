@@ -22,10 +22,13 @@ export const SEARCH_FETCH_TOOLS = new Set([
 export const NON_ORCHESTRATOR_AGENTS = new Set([
   "explore",
   "librarian",
-  "oracle",
-  "metis",
-  "momus",
-  "prometheus",
+  "architect",
+  "analyst",
+  "critic",
+  "designer",
+  "reviewer",
+  "thermos-reviewer",
+  "planner",
   "general",
 ]);
 

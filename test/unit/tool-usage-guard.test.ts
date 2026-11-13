@@ -32,8 +32,8 @@ describe("Tool Usage Guard", () => {
   it("skips search reminders for subagent/specialist roles while appending up to 3 reminders per orchestrator session across v2 result shapes", () => {
     const guard = createToolUsageGuard();
 
-    // Non-orchestrator roles (explore, librarian, oracle, momus, metis, prometheus, general) never get scolded
-    for (const specialist of ["explore", "librarian", "oracle", "momus", "metis", "prometheus", "general"]) {
+    // Non-orchestrator roles (explore, librarian, architect, critic, analyst, designer, reviewer, thermos-reviewer, planner, general) never get scolded
+    for (const specialist of ["explore", "librarian", "architect", "critic", "analyst", "designer", "reviewer", "thermos-reviewer", "planner", "general"]) {
       const specialistCtx = {
         tool: "grep",
         sessionID: "ses_main",
@@ -53,7 +53,7 @@ describe("Tool Usage Guard", () => {
       guard.afterToolExecute({
         tool: "grep",
         sessionID: "ses_main",
-        agent: "sisyphus",
+        agent: "orchestrator",
         result: v2Envelope,
       });
       expect(v2Envelope.output.content).toBe(`Search output ${i}`);
@@ -67,7 +67,7 @@ describe("Tool Usage Guard", () => {
     const fourthMain = {
       tool: "glob",
       sessionID: "ses_main",
-      agent: "sisyphus",
+      agent: "orchestrator",
       result: "src/index.ts",
     };
     guard.afterToolExecute(fourthMain);
@@ -77,7 +77,7 @@ describe("Tool Usage Guard", () => {
     const otherSession = {
       tool: "webfetch",
       sessionID: "ses_other",
-      agent: "atlas",
+      agent: "executor",
       result: "Fetched doc",
     };
     guard.afterToolExecute(otherSession);

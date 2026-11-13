@@ -229,7 +229,7 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
     const grepAfterEvent = {
       tool: "grep",
       sessionID: "ses_orchestrator",
-      agent: "sisyphus",
+      agent: "orchestrator",
       result: {
         content: [{ type: "text", text: grepOutput }],
       },

@@ -4,13 +4,13 @@ We initially merged third-party library research into general tool access inside
 
 ## Status
 
-Accepted (Reversed initial omission after evaluation)
+Accepted
 
 ## Considered Options
 
 - **Single General Search Agent**: Combine repository grep and external documentation lookup into one generic search agent. Rejected because local search requires fast, scoped repository indexing (`glob`, `grep`), whereas external research requires an explicit, multi-phase verification protocol.
-- **Direct Orchestrator Search**: Allow Sisyphus or Prometheus to run `websearch` and `read` on external docs directly. Rejected because it causes severe context pollution and leads models to hallucinate outdated API patterns from training data instead of pinning current versions.
-- **Decoupled Internal vs. External Grep (Selected, Ported from OmO)**:
+- **Direct Orchestrator Search**: Allow `orchestrator` or `planner` to run `websearch` and `read` on external docs directly. Rejected because it causes severe context pollution and leads models to hallucinate outdated API patterns from training data instead of pinning current versions.
+- **Decoupled Internal vs. External Grep (Selected)**:
   - `explore`: Contextual Grep for internal codebase structure, conventions, and call paths.
   - `librarian`: Reference Grep for external packages, enforcing date awareness (current year), manifest version pinning (`package.json`), official sitemap discovery, and GitHub permalinks.
 

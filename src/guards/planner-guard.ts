@@ -1,7 +1,7 @@
-import { GuardViolationError, type PrometheusRestrictionOptions } from "../types.js";
+import { GuardViolationError, type PlannerRestrictionOptions } from "../types.js";
 import type { ToolExecuteContext } from "./write-guard.js";
 
-export interface PrometheusGuardContext extends ToolExecuteContext {
+export interface PlannerGuardContext extends ToolExecuteContext {
   agent?: string | undefined;
   agentName?: string | undefined;
   context?: {
@@ -12,17 +12,15 @@ export interface PrometheusGuardContext extends ToolExecuteContext {
   [key: string]: unknown;
 }
 
-export function createPrometheusGuard(options?: PrometheusRestrictionOptions) {
+export function createPlannerGuard(options?: PlannerRestrictionOptions) {
   return {
-    beforeToolExecute(context: PrometheusGuardContext) {
-      if (options && options.enabled === false) {
+    beforeToolExecute(context: PlannerGuardContext) {
+      if (options?.enabled === false) {
         return;
       }
 
-      const toolName = context.tool;
-      const isWriteTool = ["write", "Write", "edit", "Edit"].includes(toolName);
-
-      if (!isWriteTool) {
+      const toolLower = context.tool.toLowerCase();
+      if (toolLower !== "write" && toolLower !== "edit") {
         return;
       }
 
@@ -32,17 +30,19 @@ export function createPrometheusGuard(options?: PrometheusRestrictionOptions) {
         context.context?.agent ||
         context.context?.agentName;
 
-      const isPrometheus = typeof agentVal === "string" && agentVal.toLowerCase() === "prometheus";
+      const isPlanner = typeof agentVal === "string" && agentVal.toLowerCase() === "planner";
 
-      if (isPrometheus) {
+      if (isPlanner) {
         const rawPath = context.args?.filePath ?? context.args?.path ?? context.args?.file_path;
         if (typeof rawPath === "string" && rawPath.length > 0) {
           const lowerPath = rawPath.toLowerCase();
           const allowedExtensions = options?.allowedExtensions || [".md", ".markdown"];
-          const endsWithAllowed = allowedExtensions.some((ext: string) => lowerPath.endsWith(ext.toLowerCase()));
+          const endsWithAllowed = allowedExtensions.some((ext: string) =>
+            lowerPath.endsWith(ext.toLowerCase())
+          );
           if (!endsWithAllowed) {
             throw new GuardViolationError(
-              "Safety Violation: Prometheus is strictly restricted to drafting markdown (*.md) plans"
+              "Safety Violation: Planner is strictly restricted to drafting markdown (*.md) plans"
             );
           }
         }

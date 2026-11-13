@@ -79,8 +79,8 @@ describe("Tool Guards E2E and Unit Integration", () => {
     expect(fs.readFileSync(filePath, "utf8")).toBe("new content after read");
   }, 30_000);
 
-  it("Test 3 (Black-Box E2E): Server restricts Prometheus agent from modifying non-markdown files", async () => {
-    const session = await harness.createSession({ title: "Prometheus Guard E2E", agent: "prometheus" });
+  it("Test 3 (Black-Box E2E): Server restricts Planner agent from modifying non-markdown files", async () => {
+    const session = await harness.createSession({ title: "Planner Guard E2E", agent: "planner" });
     const sessionID = session.id;
 
     harness.mockProvider.enqueueToolCall("write", {
@@ -89,7 +89,7 @@ describe("Tool Guards E2E and Unit Integration", () => {
     });
     harness.mockProvider.enqueueText("Done");
 
-    await harness.promptSession(sessionID, "Write code", { agent: "prometheus" });
+    await harness.promptSession(sessionID, "Write code", { agent: "planner" });
     await fetch(`${harness.url}/api/experimental/session/${sessionID}/wait`, {
       method: "POST",
       headers: { Authorization: harness.authHeader },

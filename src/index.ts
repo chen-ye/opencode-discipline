@@ -9,7 +9,7 @@ import type {
 import { createWriteExistingFileGuard } from "./guards/write-guard.js";
 import { createNotepadWriteGuard } from "./guards/notepad-write-guard.js";
 import { transformToolResultText } from "./guards/output-truncator.js";
-import { createPrometheusGuard } from "./guards/prometheus-guard.js";
+import { createPlannerGuard } from "./guards/planner-guard.js";
 import { createToolUsageGuard } from "./guards/tool-usage-guard.js";
 import { createBashGuard } from "./guards/bash-guard.js";
 import { createCodeModeGuard } from "./guards/codemode-guard.js";
@@ -57,7 +57,8 @@ export type {
   PluginConfig,
   WriteGuardOptions,
   NotepadGuardOptions,
-  PrometheusRestrictionOptions,
+  OutputTruncatorOptions,
+  PlannerRestrictionOptions,
   CodeModeGuardOptions,
   IntentGateOptions,
   SessionCompactingEvent,
@@ -67,7 +68,7 @@ export type {
 export { createWriteExistingFileGuard } from "./guards/write-guard.js";
 export { createNotepadWriteGuard, isNotepadFilePath } from "./guards/notepad-write-guard.js";
 export { transformToolResultText } from "./guards/output-truncator.js";
-export { createPrometheusGuard } from "./guards/prometheus-guard.js";
+export { createPlannerGuard } from "./guards/planner-guard.js";
 export { createBashGuard, transformCommand, evaluateCommandSegment, splitCommandSegments, tokenizeCommand } from "./guards/bash-guard.js";
 export { createCodeModeGuard, inspectCodeModeFetch, tokenizeJsCode } from "./guards/codemode-guard.js";
 export { createIntentGate } from "./transforms/intent-gate.js";
@@ -95,6 +96,7 @@ export {
 export type {
   SubagentRoutingInput,
   SubagentRoutingDecision,
+  SkillResolutionOptions,
   EnrichSubagentOptions,
 } from "./tools/delegate-task.js";
 export { loadBuiltinAgents, parseAgentMarkdown } from "./agents/loader.js";
@@ -193,7 +195,7 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
     workspaceRoot,
   });
   const notepadGuard = createNotepadWriteGuard({ enabled: config.notepadGuardEnabled });
-  const prometheusGuard = createPrometheusGuard({ enabled: config.prometheusRestriction });
+  const plannerGuard = createPlannerGuard({ enabled: config.plannerRestriction });
   const intentGate = createIntentGate({ enabled: config.intentGateEnabled });
   const compactionPreserver = createCompactionPreserver();
   const toolUsageGuard = createToolUsageGuard();
@@ -311,7 +313,7 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
       };
       notepadGuard.beforeToolExecute(merged);
       writeGuard.beforeToolExecute(merged);
-      prometheusGuard.beforeToolExecute(merged);
+      plannerGuard.beforeToolExecute(merged);
       bashGuard.beforeToolExecute(merged);
       codeModeGuard.beforeToolExecute(merged);
       if (typeof args.command === "string") {

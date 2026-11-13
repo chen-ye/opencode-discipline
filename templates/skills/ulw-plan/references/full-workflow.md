@@ -8,20 +8,20 @@ This reference details the shared lifecycle mechanics, multi-agent adversarial p
 
 For architectural or complex multi-module planning, do not rely on single-prompt self-critique. Single models suffer from self-correction confirmation bias. Instead, use `subagent` (or offer `openchamber_workflow` for large multi-file audits) to dispatch independent, non-overlapping lanes:
 
-1. **Pre-Plan Ambiguity Lane (`metis`)**:
+1. **Pre-Plan Ambiguity Lane (`analyst`)**:
    - Probes for unstated assumptions, scope traps, and regression hazards, emitting `MUST` and `MUST NOT` directives.
 2. **Collect Lane (`explore` / `librarian`)**:
    - Scans call sites, existing abstractions, test fixtures, and system boundaries.
    - Outputs raw discovered facts and codebase citations.
-3. **Verify Lane (`explore` / `oracle`)**:
+3. **Verify Lane (`explore` / `architect`)**:
    - Receives claims from the Collect lane and attempts to **falsify** them against actual source code and types.
    - Evaluates whether cited patterns are current or legacy.
-4. **Design Lane (`prometheus`)**:
+4. **Design Lane (`planner`)**:
    - Takes only falsification-tested facts and constructs phased implementation waves (`principle-subtract-before-you-add` & `principle-foundational-thinking`).
    - Maps every step to an identified gap row in the User/Ideal-State ledger.
-5. **Dual Adversarial Review (`oracle` + `momus`)**:
-   - **`oracle` Lane**: Probes for stale state, hook ordering hazards, concurrency races, and crash recovery gaps.
-   - **`momus` Lane**: Freshly reads the saved plan file from disk using `read`, verifies every cited file and line number exists on disk, runs `grep` completeness audits for removed/renamed symbols, and checks `## Steps` and QA commands.
+5. **Dual Adversarial Review (`architect` + `critic`)**:
+   - **`architect` Lane**: Probes for stale state, hook ordering hazards, concurrency races, and crash recovery gaps.
+   - **`critic` Lane**: Freshly reads the saved plan file from disk using `read`, verifies every cited file and line number exists on disk, runs `grep` completeness audits for removed/renamed symbols, and checks `## Steps` and QA commands.
 6. **Synthesize & Show**:
    - Folds all review findings into the plan via `openchamber_knowledge` (`knowledge.save` with `kind: "plan"`) and opens it via `knowledge.show`.
 
