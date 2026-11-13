@@ -34,7 +34,7 @@ Before formulating questions or drafting:
 
 1. Save and update plans using `openchamber_knowledge` (`knowledge.save` with `kind: "plan"`, passing `expected` when replacing an existing plan) or write shared repository plans to `.openchamber/plans/<slug>.md`.
 2. Every plan must start with `# <Title>` followed by a `## Steps` section containing one `- [ ] N. <Title>` item per coarse step so OpenChamber's `plan-progress.js` tracks `{ done, total }` completion natively.
-3. Once the plan passes dual adversarial review (`critic` + `architect`), call `openchamber_knowledge` (`knowledge.show`) so the user can inspect, comment on, and click **Implement** in OpenChamber.
+3. Once the plan passes dual adversarial review (`analyst` + `critic`, plus `architect` for deep concurrency/systems edge cases), call `openchamber_knowledge` (`knowledge.show`) so the user can inspect, comment on, and click **Implement** in OpenChamber.
 
 ---
 

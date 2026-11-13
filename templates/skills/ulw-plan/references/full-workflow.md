@@ -19,9 +19,10 @@ For architectural or complex multi-module planning, do not rely on single-prompt
 4. **Design Lane (`planner`)**:
    - Takes only falsification-tested facts and constructs phased implementation waves (`principle-subtract-before-you-add` & `principle-foundational-thinking`).
    - Maps every step to an identified gap row in the User/Ideal-State ledger.
-5. **Dual Adversarial Review (`architect` + `critic`)**:
-   - **`architect` Lane**: Probes for stale state, hook ordering hazards, concurrency races, and crash recovery gaps.
+5. **Dual Adversarial Review (`analyst` + `critic`)**:
+   - **`analyst` Lane**: Probes the drafted plan for unstated assumptions, scope traps, regression hazards, and missing edge cases.
    - **`critic` Lane**: Freshly reads the saved plan file from disk using `read`, verifies every cited file and line number exists on disk, runs `grep` completeness audits for removed/renamed symbols, and checks `## Steps` and QA commands.
+   - *(Invoke `architect` additionally when deep concurrency, ordering, or crash-recovery invariants need verification.)*
 6. **Synthesize & Show**:
    - Folds all review findings into the plan via `openchamber_knowledge` (`knowledge.save` with `kind: "plan"`) and opens it via `knowledge.show`.
 

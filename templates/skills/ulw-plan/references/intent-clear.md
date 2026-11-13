@@ -19,5 +19,5 @@ Use this reference when the user's desired outcome and constraints are specific 
 
 Once exploration is complete and open owner-decisions are settled:
 1. Draft the complete plan (starting with `# <Title>` and `## Steps`) and save it via `openchamber_knowledge` (`knowledge.save` with `kind: "plan"`) or in `.openchamber/plans/<slug>.md`.
-2. Run a dual adversarial review (`critic` for ground-truth references + `architect` for runtime/state edge cases) and fold any findings into the saved plan.
+2. Run a dual adversarial review (`analyst` for assumption/edge-case probing + `critic` for ground-truth disk references) and fold any findings into the saved plan.
 3. Call `openchamber_knowledge` (`knowledge.show`) and present a concise summary of the `IS-n`/`GAP-n` ledger, wave breakdown, and verification strategy, waiting for the user's explicit go-ahead before any implementation begins.

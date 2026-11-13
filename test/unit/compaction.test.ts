@@ -27,13 +27,14 @@ describe("compaction preserver transform", () => {
       sessionID: "ses_str",
       system: "Existing system",
     };
-    preserver.onCompacting(strEvent);
+    preserver.onCompacting(strEvent, "[ACTIVE PROJECT NOTES — Use read_notes for full details]\n- [learning] Wave 1 note");
+    preserver.onCompacting(strEvent, "[ACTIVE PROJECT NOTES — Use read_notes for full details]\n- [learning] Wave 2 updated note");
     expect(strEvent.system).toBe(
-      "Existing system\n\n[CRITICAL POST-COMPACTION DIRECTIVE: Maintain todo discipline, continue execution of incomplete plan tasks, verify every step, and do not stop prematurely]"
+      "Existing system\n\n[CRITICAL POST-COMPACTION DIRECTIVE: Maintain todo discipline, continue execution of incomplete plan tasks, verify every step, and do not stop prematurely]\n\n[ACTIVE PROJECT NOTES — Use read_notes for full details]\n- [learning] Wave 2 updated note"
     );
   });
 
-  it("does not mutate event when disabled vs when enabled on empty system", () => {
+  it("does not mutate event when disabled vs when enabled on empty system and refreshes active notes", () => {
     const disabledPreserver = createCompactionPreserver({ enabled: false });
     const disabledEvent: SessionCompactingEvent = {
       sessionID: "ses_disabled",
@@ -46,7 +47,19 @@ describe("compaction preserver transform", () => {
     const emptyEvent: SessionCompactingEvent = {
       sessionID: "ses_empty",
     };
-    enabledPreserver.onCompacting(emptyEvent);
+    enabledPreserver.onCompacting(emptyEvent, "[ACTIVE PROJECT NOTES]\n- [learning] Use Bun.serve in tests");
     expect(emptyEvent.system).toContain("[CRITICAL POST-COMPACTION DIRECTIVE:");
+    expect(emptyEvent.system).toContain("[ACTIVE PROJECT NOTES]");
+
+    const arrayEvent: SessionCompactingEvent = {
+      sessionID: "ses_arr_notes",
+      system: [{ type: "text", text: "Base" }],
+    };
+    enabledPreserver.onCompacting(arrayEvent, "[ACTIVE PROJECT NOTES]\n- [decision] First");
+    enabledPreserver.onCompacting(arrayEvent, "[ACTIVE PROJECT NOTES]\n- [decision] Refreshed");
+    expect((arrayEvent.system as Array<{ text?: string }>).length).toBe(3);
+    expect((arrayEvent.system as Array<{ text?: string }>)[2]?.text).toBe(
+      "[ACTIVE PROJECT NOTES]\n- [decision] Refreshed"
+    );
   });
 });

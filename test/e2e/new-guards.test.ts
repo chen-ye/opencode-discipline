@@ -112,4 +112,82 @@ describe("New Guards & Tools Black-Box & Harness Integration", () => {
     const res = await harness.promptSession(session.id || session.data?.id, "Status check");
     expect(res).toBeDefined();
   }, 30_000);
+
+  it("Test 6: Executor same-session switchModel escalation and return_to_executor works mid-turn against real OpenCode server", async () => {
+    const escHarness = await createRealOpenCodeHarness({
+      pluginConfig: {
+        escalationBaseModel: "openai/gpt-4o-mini",
+        escalationStrongerModel: "openai/gpt-4o",
+        decisionStruggleEnabled: false,
+      },
+    });
+    try {
+      const session = await escHarness.createSession({
+        agent: "executor",
+        model: { providerID: "openai", id: "gpt-4o-mini" },
+        title: "Escalation Mid-Turn E2E",
+      });
+      const sessionId = session.id || session.data?.id;
+
+      escHarness.mockProvider.enqueueToolCall("escalate_to_stronger", {
+        reason: "Unknown concurrency invariant",
+      });
+      escHarness.mockProvider.enqueueToolCall("return_to_executor", {
+        guidance: "Use lock-free copy before dispatch.",
+      });
+      escHarness.mockProvider.enqueueText("Completed execution after Carbon guidance.");
+
+      await escHarness.promptSession(sessionId, "Execute plan step 1");
+      await fetch(`${escHarness.url}/api/experimental/session/${sessionId}/wait`, {
+        method: "POST",
+        headers: { Authorization: escHarness.authHeader },
+      });
+
+      const requests = escHarness.mockProvider.getRecordedRequests();
+      expect(requests.length).toBeGreaterThanOrEqual(3);
+      const readReqModel = (req: (typeof requests)[number] | undefined): unknown => {
+        if (!req || typeof req.body !== "object" || req.body === null) return undefined;
+        return (req.body as { model?: unknown }).model;
+      };
+      expect(readReqModel(requests[0])).toBe("gpt-4o-mini");
+      expect(readReqModel(requests[1])).toBe("gpt-4o");
+      expect(readReqModel(requests[2])).toBe("gpt-4o-mini");
+    } finally {
+      await escHarness.dispose();
+    }
+  }, 40_000);
+
+  it("Test 7: Read-only explore subagent (write: deny, edit: deny) can invoke append_note and read_notes out-of-tree", async () => {
+    const exploreSession = await harness.createSession({
+      agent: "explore",
+      title: "Explore Out-of-Tree Notes E2E",
+    });
+    const sessionId = exploreSession.id || exploreSession.data?.id;
+
+    harness.mockProvider.enqueueToolCall("append_note", {
+      category: "learning",
+      content: "Found auth token parser in src/auth.ts",
+      plan_id: "plan-e2e",
+    });
+    harness.mockProvider.enqueueToolCall("read_notes", {
+      category: "learning",
+      plan_id: "plan-e2e",
+    });
+    harness.mockProvider.enqueueText("Recorded and verified project note.");
+
+    await harness.promptSession(sessionId, "Inspect auth and record your finding");
+    await fetch(`${harness.url}/api/experimental/session/${sessionId}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
+    });
+
+    const recorded = harness.mockProvider.getRecordedRequests();
+    const lastBody = recorded.at(-1)?.body;
+    const rawMessages =
+      lastBody && typeof lastBody === "object" ? (lastBody as { messages?: unknown }).messages : undefined;
+    const lastMessages = JSON.stringify(Array.isArray(rawMessages) ? rawMessages : []);
+    expect(lastMessages).toContain("Appended learning note");
+    expect(lastMessages).toContain("Found auth token parser in src/auth.ts");
+    expect(fs.existsSync(path.join(harness.workspaceDir, ".omo"))).toBe(false);
+  }, 30_000);
 });

@@ -1,6 +1,6 @@
 # 2. Augmented Native `subagent` & OpenChamber `routing.json` Polymorphism
 
-Instead of defining dozens of static subagent files for every permutation of model tier and skill or registering a duplicate `delegate_task` wrapper tool, we augment OpenCode v2's **native `subagent` tool** in-place (`src/tools/delegate-task.ts` and `src/index.ts`): `Subagent = Role [agent] × Category [OpenChamber routing.json Model/Variant + <Category_Context>] × ∑ Skills [Injected SKILL.md]`. Static `.agents/` definitions are reserved strictly for invariant cognitive roles (`orchestrator`, `planner`, `executor`, `architect`, `explore`, `analyst`, `critic`, `librarian`).
+Instead of defining dozens of static subagent files for every permutation of model tier and skill or registering a duplicate `delegate_task` wrapper tool, we augment OpenCode v2's **native `subagent` tool** in-place (`src/tools/delegate-task.ts` and `src/index.ts`): `Subagent = Role [agent] × Category [OpenChamber routing.json Model/Variant + <Category_Context>] × ∑ Skills [Injected SKILL.md]`. Static `.agents/` definitions are reserved strictly for invariant cognitive roles (`orchestrator`, `planner`, `executor`, `thermos-reviewer`, `architect`, `explore`, `analyst`, `critic`, `librarian`, `designer`, `reviewer`).
 
 ## Status
 
@@ -15,4 +15,4 @@ Accepted (Updated for Pure OpenCode v2 & OpenChamber `routing.json`)
 ## Consequences
 
 - Native `subagent` calls dynamically resolve `providerID/modelID#variant` and default agents from OpenChamber's `routing.json` and `settings.json` (parsed at the boundary so `openchamber/auto` and disabled categories are unrepresentable in domain types).
-- Subagent sessions stay clean, receiving `<Category_Context>`, requested `SKILL.md` blocks (resolved across workspace and global OpenCode/`.agents`/`.claude` skill directories in OpenCode v2 precedence order), and `[SUBAGENT NOTEPAD DIRECTIVE]` automatically.
+- Subagent sessions stay clean, receiving `<Category_Context>`, requested `SKILL.md` blocks (resolved across workspace and global OpenCode/`.agents`/`.claude` skill directories in OpenCode v2 precedence order), and `[SUBAGENT CONTRACT]` (directing out-of-tree `append_note`, boundary rules, and reporting integrity) automatically.

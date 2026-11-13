@@ -20,7 +20,7 @@ When the brief is vague, asking endless basic questions offloads the engineering
 ## 2. Automated Dual Adversarial Review
 
 Because the request was open-ended, the risk of unexamined assumptions is higher:
-1. Dispatch parallel review lanes via `subagent` to `architect` (category `"hard"`) and `critic` (category `"hard"`).
+1. Dispatch parallel review lanes via `subagent` to `analyst` (category `"hard"`) and `critic` (category `"hard"`).
 2. Probe for:
    - Scope creep (adding unrequested features under the guise of "cleanup").
    - Breaking changes to external callers or unverified file references.

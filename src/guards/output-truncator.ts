@@ -45,6 +45,11 @@ export function transformToolResultText(
         }
       }
     }
+  } else if (rec.output && typeof rec.output === "object") {
+    const outRec = rec.output as Record<string, unknown>;
+    if (typeof outRec.content === "string") {
+      outRec.content = apply(outRec.content);
+    }
   }
   return { result, changed };
 }

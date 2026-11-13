@@ -65,8 +65,8 @@ For non-trivial architectural plans, do NOT rely on single-prompt self-correctio
 1. **Pre-Plan Ambiguity Probe (`analyst`)**: Uncover hidden assumptions and establish `MUST` / `MUST NOT` directives.
 2. **Collect Lane (`explore` / `librarian`)**: Map existing call sites, configurations, and test fixtures.
 3. **Verify Lane (`explore` / `architect`)**: Attempt to **falsify** Collect lane claims against actual source code.
-4. **Adversarial Review & Ground-Truth Audit (`architect` + `critic`)**: Run a dual review where `architect` probes runtime state/ordering edge cases and `critic` freshly reads the plan file from disk to verify every cited file and symbol exists.
-5. **Synthesize & Show**: Reconcile findings into the plan via `openchamber_knowledge` (`knowledge.save`) and present it with `knowledge.show`.
+4. **Dual Adversarial Plan Review (`analyst` + `critic`)**: After drafting the plan, dispatch **both** `analyst` (probing unstated assumptions, scope traps, and edge cases against the drafted plan) and `critic` (freshly reading the plan from disk to verify every cited file, symbol, and `## Steps` executability) in parallel, plus `architect` when deep concurrency/systems invariants require verification.
+5. **Synthesize & Show**: Reconcile dual-review feedback into the plan via `openchamber_knowledge` (`knowledge.save`) and present it with `knowledge.show`.
 
 ---
 

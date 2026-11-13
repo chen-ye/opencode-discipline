@@ -316,7 +316,10 @@ describe("OpenChamber routing & augmented subagent module", () => {
     expect(args.background).toBe(true);
     expect("category" in args).toBe(false);
     expect("skills" in args).toBe(false);
-    expect(args.prompt).toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
+    expect(args.prompt).toContain("[SUBAGENT CONTRACT]");
+    expect(args.prompt).toContain("append_note");
+    expect(args.prompt).not.toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
+    expect(args.prompt).not.toContain(".omo/notepads/learnings.md");
     expect(args.prompt).toContain('<Category_Context name="implement" label="Implement">');
     expect(args.prompt).toContain("[SKILL: frontend]\n# Frontend Skill");
 
@@ -328,7 +331,7 @@ describe("OpenChamber routing & augmented subagent module", () => {
     });
     expect(args.prompt).toBe(promptAfterFirstPass);
 
-    // Resuming an existing child session via sessionID without agent does not overwrite agent to "general" or re-inject notepad directive
+    // Resuming an existing child session via sessionID without agent does not overwrite agent to "general" or re-inject contract directive
     const resumeArgs: Record<string, unknown> = {
       sessionID: "ses_existing_architect",
       description: "Follow up on race condition",
@@ -342,18 +345,25 @@ describe("OpenChamber routing & augmented subagent module", () => {
     expect(resumeArgs.agent).toBeUndefined();
     expect(resumeArgs.prompt).toBe("Check line 42 as well.");
 
-    // prepareSubagentPrompt is idempotent when called directly twice
-    const firstPrep = prepareSubagentPrompt("Task body", ["frontend"], tmpDir, {
+    // prepareSubagentPrompt is idempotent even when called incrementally with new Category_Context / skills,
+    // supports arg-5 suppression, and keeps legacyNotepadDirective mutually exclusive
+    const baseOnly = prepareSubagentPrompt("Task body", [], tmpDir);
+    const secondIncremental = prepareSubagentPrompt(baseOnly.finalPrompt, ["frontend"], tmpDir, {
       id: "implement",
       name: "Implement",
       description: "Ordinary engineering work",
     });
-    const secondPrep = prepareSubagentPrompt(firstPrep.finalPrompt, ["frontend"], tmpDir, {
-      id: "implement",
-      name: "Implement",
-      description: "Ordinary engineering work",
+    expect(secondIncremental.finalPrompt.match(/\[SUBAGENT CONTRACT\]/g)).toHaveLength(1);
+    expect(secondIncremental.finalPrompt.match(/<reporting-integrity>/g)).toHaveLength(1);
+
+    const suppressed = prepareSubagentPrompt("Task body", [], tmpDir, undefined, false);
+    expect(suppressed.finalPrompt).toBe("Task body");
+
+    const legacy = prepareSubagentPrompt("Task body", [], tmpDir, undefined, true, {
+      legacyNotepadDirective: true,
     });
-    expect(secondPrep.finalPrompt).toBe(firstPrep.finalPrompt);
+    expect(legacy.finalPrompt).toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
+    expect(legacy.finalPrompt).not.toContain("[SUBAGENT CONTRACT]");
   });
 
   it("resolves global and symlinked skills in OpenCode v2 precedence order and supports root .md skills", () => {

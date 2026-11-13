@@ -93,8 +93,13 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
       { openchamberDataDir: tmpDataDir }
     );
 
-    // Paired absence + presence check: zero duplicate tools added, native subagent augmented while keeping Available subagents
-    expect(addedTools).toEqual([]);
+    // Paired absence + presence check: zero duplicate delegation tools added, escalation and notepad tools registered, and native subagent augmented while keeping Available subagents
+    expect(addedTools.map((t) => (t as { name?: string }).name)).toEqual([
+      "escalate_to_stronger",
+      "return_to_executor",
+      "append_note",
+      "read_notes",
+    ]);
     expect(updatedTools.subagent?.description).toContain(
       "Background (default) launches it asynchronously and returns immediately; you are notified when it finishes."
     );
@@ -169,7 +174,8 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
     expect(subagentEvent.input.model).toBe("openai/gpt-4o#high");
     expect(subagentEvent.input.background).toBe(true);
     expect("category" in subagentEvent.input).toBe(false);
-    expect(subagentEvent.input.prompt).toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
+    expect(subagentEvent.input.prompt).toContain("[SUBAGENT CONTRACT]");
+    expect(subagentEvent.input.prompt).not.toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
     expect(subagentEvent.input.prompt).toContain('<Category_Context name="implement" label="Implement">');
 
     // execute.before with wait_ms_before_async: strips wait_ms_before_async from input, keeps foreground, and promotes after timer
@@ -265,5 +271,77 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
         p.text.includes("[CRITICAL POST-COMPACTION DIRECTIVE: Maintain todo discipline")
       )
     ).toBe(true);
+
+    // Context hook fails closed on escalation tools when agent is omitted or non-executor, and swaps by phase for executor
+    const orchContextTools: Record<string, unknown> = {
+      subagent: { description: "original" },
+      escalate_to_stronger: {},
+      return_to_executor: {},
+    };
+    await sessionHooks["context"]!({ messages: [], tools: orchContextTools });
+    expect("escalate_to_stronger" in orchContextTools).toBe(false);
+    expect("return_to_executor" in orchContextTools).toBe(false);
+
+    const execContextTools: Array<{ name: string; description?: string }> = [
+      { name: "subagent", description: "original" },
+      { name: "escalate_to_stronger" },
+      { name: "return_to_executor" },
+    ];
+    await sessionHooks["context"]!({
+      sessionID: "ses_exec_ctx",
+      agent: "executor",
+      messages: [],
+      tools: execContextTools,
+    });
+    expect(execContextTools.map((t) => t.name)).toEqual(["subagent", "escalate_to_stronger"]);
+  });
+
+  it("respects notepadToolsEnabled: false and escalationGuardEnabled: false consistently across registration and subagent prompts", async () => {
+    const addedTools: Array<{ name?: string }> = [];
+    let beforeHookFn: ((event: any) => Promise<void>) | undefined;
+    const subagentDraft = {
+      description: "original\n\nAvailable subagents:\n- explore: search",
+      input: { type: "object" },
+    };
+
+    await setup(
+      {
+        directory: process.cwd(),
+        tool: {
+          transform: async (cb) => {
+            cb({
+              add: (t) => addedTools.push(t),
+              update: (id, fn) => {
+                if (id === "subagent") fn(subagentDraft);
+              },
+              get: () => subagentDraft,
+            });
+          },
+          hook: async (name, fn) => {
+            if (name === "execute.before") beforeHookFn = fn;
+          },
+        },
+      } as any,
+      {
+        openchamberDataDir: tmpDataDir,
+        notepadToolsEnabled: false,
+        escalationGuardEnabled: false,
+      }
+    );
+
+    expect(addedTools).toEqual([]);
+    const subagentEvent = {
+      tool: "subagent",
+      sessionID: "ses_no_notepad",
+      input: {
+        category: "implement",
+        description: "Test no-notepad prompt",
+        prompt: "Do task",
+      } as Record<string, unknown>,
+    };
+    await beforeHookFn!(subagentEvent);
+    expect(subagentEvent.input.prompt).toContain("[SUBAGENT CONTRACT]");
+    expect(subagentEvent.input.prompt).not.toContain("append_note");
+    expect(subagentEvent.input.prompt).not.toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
   });
 });

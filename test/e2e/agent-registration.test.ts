@@ -177,7 +177,7 @@ describe("Agent Registration Black-Box E2E Tests", () => {
         "- ui-polish (UI Polish): Apply design tokens and verify layout spacing."
       );
 
-      // Verify child session request received the routed model (gpt-4o-mini), <Category_Context>, and notepad directive
+      // Verify child session request received the routed model (gpt-4o-mini), <Category_Context>, and subagent contract
       const childReq = recorded.find((r) => {
         const msgs = ((r.body as any)?.messages || []) as Array<{ content?: unknown }>;
         return msgs.some(
@@ -191,7 +191,8 @@ describe("Agent Registration Black-Box E2E Tests", () => {
       const childUserMsg = ((childReq!.body as any)?.messages || []).find(
         (m: any) => m.role === "user"
       );
-      expect(childUserMsg?.content).toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
+      expect(childUserMsg?.content).toContain("[SUBAGENT CONTRACT]");
+      expect(childUserMsg?.content).not.toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
       expect(childUserMsg?.content).toContain("Apply design tokens and verify layout spacing.");
     } finally {
       await routedHarness.dispose();

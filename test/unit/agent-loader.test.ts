@@ -168,5 +168,10 @@ describe("Agent Registration in OpenCode v2 (`setup`)", () => {
     expect(updatedAgents.get("designer")?.mode).toBe("subagent");
     expect(updatedAgents.get("reviewer")?.mode).toBe("subagent");
     expect(updatedAgents.get("thermos-reviewer")?.mode).toBe("primary");
+    expect(updatedAgents.get("thermos-reviewer")?.model).toEqual({
+      providerID: "google",
+      id: "gemini-4-carbon",
+      variant: "high",
+    });
   });
 });

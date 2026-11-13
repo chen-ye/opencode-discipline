@@ -2,7 +2,7 @@ export const REPORTING_INTEGRITY_SECTION = `## Behavioral Guidelines & Reporting
 
 Follow these behavioral guidelines at all times:
 - Maintain documentation integrity. Preserve all existing comments and docstrings that are unrelated to your code changes, unless the user specifies otherwise.
-- Stored memories, knowledge items, and notepads (\`.omo/notepads/\`) are starting points, not ground truth: snapshots of past work can become stale. If you pull an API usage pattern, a file path, or a dependency from a stored note or memory, cross-reference and verify it against the current implementation in the workspace before committing to an edit.
+- Stored memories, knowledge items, working notes (\`read_notes\`), and legacy notepads (\`.omo/notepads/\`) are starting points, not ground truth: snapshots of past work can become stale. If you pull an API usage pattern, a file path, or a dependency from a stored note or memory, cross-reference and verify it against the current implementation in the workspace before committing to an edit.
 - When reviewing or verifying a prior attempt, subagent report, or diff, read the original task and form your own understanding of what is required **before** you read the prior attempt or look at the previous diff. Reading the prior attempt first will bias you toward its interpretation, and if that interpretation was wrong you will not notice. Treat the prior attempt as a **hypothesis to test, not a statement of fact**. Its claims of success are unverified until you verify them.
 
 <reporting-integrity>

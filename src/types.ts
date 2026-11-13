@@ -39,6 +39,7 @@ export interface OpenCodeToolHookEvent {
   args?: Record<string, unknown> | undefined;
   output?: unknown;
   status?: string | undefined;
+  error?: unknown;
   result?:
     | string
     | {
@@ -94,7 +95,7 @@ export interface OpenCodeV2Context extends Omit<PluginContext, "client" | "sessi
     background?: (input: { sessionID: string }) => Promise<unknown>;
     switchModel?: (input: {
       sessionID: string;
-      model: { id: string; providerID: string; variant?: string };
+      model: { id: string; providerID: string; variant?: string | undefined };
     }) => Promise<unknown>;
     [key: string]: unknown;
   } | undefined;
@@ -142,6 +143,12 @@ export interface PluginConfig {
   autoBackgroundMs?: number | undefined;
   categoryModels?: CategoryModelMap | undefined;
   openchamberDataDir?: string | undefined;
+  escalationGuardEnabled?: boolean | undefined;
+  escalationBaseModel?: string | OpenChamberModelRef | undefined;
+  escalationStrongerModel?: string | OpenChamberModelRef | undefined;
+  decisionStruggleEnabled?: boolean | undefined;
+  decisionEndpoint?: string | undefined;
+  notepadToolsEnabled?: boolean | undefined;
 }
 
 export interface NotepadGuardOptions {
