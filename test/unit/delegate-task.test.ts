@@ -9,9 +9,8 @@ import {
   loadOpenChamberRoutingConfig,
   resolveSubagentRouting,
   resolveSkillMarkdown,
-  buildAugmentedSubagentDescription,
   updateSubagentDescriptionCategories,
-  buildAugmentedSubagentInputSchema,
+  augmentSubagentInputSchema,
   prepareSubagentPrompt,
   enrichSubagentArgs,
 } from "../../src/tools/delegate-task.js";
@@ -128,7 +127,9 @@ describe("OpenChamber routing & augmented subagent module", () => {
         implement: { model: { providerID: "openai", modelID: "gpt-4o" }, variant: "high" },
       },
     });
-    expect(buildAugmentedSubagentDescription(disabledConfig)).not.toContain("Available routing categories:");
+    expect(
+      updateSubagentDescriptionCategories("Native header.\n\nAvailable subagents:\n- explore: Search", disabledConfig)
+    ).toBe("Native header.\n\nAvailable subagents:\n- explore: Search");
     expect(resolveSubagentRouting({ category: "implement" }, disabledConfig)).toEqual({});
     expect(resolveSubagentRouting({ agent: "architect" }, disabledConfig)).toEqual({ agent: "architect" });
   });
@@ -248,15 +249,14 @@ describe("OpenChamber routing & augmented subagent module", () => {
       },
     });
 
-    const baseDesc = buildAugmentedSubagentDescription(initialConfig);
-    expect(baseDesc).toContain(
-      "Background (default) launches it asynchronously and returns immediately; you are notified when it finishes."
-    );
+    const hostDescription =
+      "Spawns an agent in a child session.\n\nAvailable subagents:\n- explore: Fast codebase search\n- architect: Deep reasoning";
+    const baseDesc = updateSubagentDescriptionCategories(hostDescription, initialConfig);
+    expect(baseDesc).toContain("Spawns an agent in a child session.");
     expect(baseDesc).toContain(
       "- custom-audit (Security Audit): Check auth and boundary invariants."
     );
-
-    const withHostSubagents = `${baseDesc}\n\nAvailable subagents:\n- explore: Fast codebase search\n- architect: Deep reasoning`;
+    expect(baseDesc).toContain("Available subagents:\n- explore: Fast codebase search");
 
     const updatedConfig = parseOpenChamberRouting({
       categories: {
@@ -268,18 +268,95 @@ describe("OpenChamber routing & augmented subagent module", () => {
       },
     });
 
-    const refreshed = updateSubagentDescriptionCategories(withHostSubagents, updatedConfig);
+    const refreshed = updateSubagentDescriptionCategories(baseDesc, updatedConfig);
+    expect(refreshed).toContain("Spawns an agent in a child session.");
     expect(refreshed).not.toContain("custom-audit");
     expect(refreshed).toContain("- perf-check (Perf Check): Profile latency bottlenecks.");
     expect(refreshed).toContain("Available subagents:\n- explore: Fast codebase search");
+    expect(refreshed.match(/Available routing categories:/g)).toHaveLength(1);
+
+    // Headerless Available subagents descriptions stay idempotent across repeated refreshes
+    const headerlessOnce = updateSubagentDescriptionCategories(
+      "\n\nAvailable subagents:\n- explore: Fast codebase search",
+      initialConfig
+    );
+    const headerlessTwice = updateSubagentDescriptionCategories(headerlessOnce, updatedConfig);
+    expect(headerlessTwice).toMatch(
+      /^Available routing categories:[\s\S]*\n\nAvailable subagents:\n- explore: Fast codebase search$/
+    );
+    expect(headerlessTwice).not.toContain("custom-audit");
+    expect(headerlessTwice).toContain("- perf-check (Perf Check): Profile latency bottlenecks.");
 
     // Path traversal attempts in resolveSkillMarkdown are rejected while valid skill resolves
     expect(resolveSkillMarkdown("../outside", tmpDir)).toBeNull();
     expect(resolveSkillMarkdown("a/b", tmpDir)).toBeNull();
     expect(resolveSkillMarkdown("frontend", tmpDir)).toContain("# Frontend Skill");
 
-    const schema = buildAugmentedSubagentInputSchema();
-    expect(schema.required).toEqual(["description", "prompt"]);
+    // Merging into a host JSON schema preserves extra host fields, adds model fallback, drops agent from required, and excludes background/wait_ms_before_async
+    const mergedSchema = augmentSubagentInputSchema({
+      type: "object",
+      properties: {
+        agent: { type: "string", description: "Specialized agent." },
+        description: { type: "string" },
+        prompt: { type: "string" },
+        hostExtra: { type: "string" },
+      },
+      required: ["agent", "description", "prompt"],
+    }) as { properties: Record<string, unknown>; required: string[] };
+    expect(mergedSchema.required).toEqual(["description", "prompt"]);
+    expect("hostExtra" in mergedSchema.properties).toBe(true);
+    expect("category" in mergedSchema.properties).toBe(true);
+    expect("skills" in mergedSchema.properties).toBe(true);
+    expect("model" in mergedSchema.properties).toBe(true);
+    expect("background" in mergedSchema.properties).toBe(false);
+    expect("wait_ms_before_async" in mergedSchema.properties).toBe(false);
+
+    // Merging via callable StandardJSONSchema (~standard.jsonSchema.input) also works cleanly
+    const callableStandardSchema = Object.assign(() => {}, {
+      "~standard": {
+        jsonSchema: {
+          input: () => ({
+            type: "object",
+            properties: {
+              agent: { type: "string" },
+              description: { type: "string" },
+              prompt: { type: "string" },
+            },
+            required: ["agent", "description", "prompt"],
+          }),
+        },
+      },
+    });
+    const standardSchema = augmentSubagentInputSchema(callableStandardSchema) as {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+    expect(standardSchema.required).toEqual(["description", "prompt"]);
+    expect("category" in standardSchema.properties).toBe(true);
+    expect("model" in standardSchema.properties).toBe(true);
+    expect("background" in standardSchema.properties).toBe(false);
+
+    // Opaque non-Standard schema objects and throwing StandardJSONSchema adapters fall back cleanly
+    const opaqueSchema = augmentSubagentInputSchema({ ast: { _tag: "Struct" } }) as {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+    expect(opaqueSchema.required).toEqual(["description", "prompt"]);
+    expect("category" in opaqueSchema.properties).toBe(true);
+    expect("background" in opaqueSchema.properties).toBe(false);
+
+    const throwingStandardSchema = augmentSubagentInputSchema({
+      "~standard": {
+        jsonSchema: {
+          input: () => {
+            throw new Error("boom");
+          },
+        },
+      },
+    }) as { properties: Record<string, unknown>; required: string[] };
+    expect(throwingStandardSchema.required).toEqual(["description", "prompt"]);
+    expect("background" in throwingStandardSchema.properties).toBe(false);
+    expect("wait_ms_before_async" in throwingStandardSchema.properties).toBe(false);
   });
 
   it("enriches subagent args idempotently and preserves specialist persona on sessionID resume", () => {
@@ -308,12 +385,11 @@ describe("OpenChamber routing & augmented subagent module", () => {
     enrichSubagentArgs(args, {
       workspaceRoot: tmpDir,
       openchamberDataDir: dataDir,
-      backgroundFlipArmed: true,
     });
 
     expect(args.agent).toBe("general");
     expect(args.model).toBe("openai/gpt-4o#high");
-    expect(args.background).toBe(true);
+    expect("background" in args).toBe(false);
     expect("category" in args).toBe(false);
     expect("skills" in args).toBe(false);
     expect(args.prompt).toContain("[SUBAGENT CONTRACT]");
@@ -327,7 +403,6 @@ describe("OpenChamber routing & augmented subagent module", () => {
     enrichSubagentArgs(args, {
       workspaceRoot: tmpDir,
       openchamberDataDir: dataDir,
-      backgroundFlipArmed: true,
     });
     expect(args.prompt).toBe(promptAfterFirstPass);
 
@@ -340,7 +415,6 @@ describe("OpenChamber routing & augmented subagent module", () => {
     enrichSubagentArgs(resumeArgs, {
       workspaceRoot: tmpDir,
       openchamberDataDir: dataDir,
-      backgroundFlipArmed: true,
     });
     expect(resumeArgs.agent).toBeUndefined();
     expect(resumeArgs.prompt).toBe("Check line 42 as well.");
@@ -447,13 +521,26 @@ describe("OpenChamber routing & augmented subagent module", () => {
       "# Package .opencode override"
     );
 
+    // Blank/whitespace sessionID is normalized away so new calls still default agent to "general"
+    const blankSessionArgs: Record<string, unknown> = {
+      sessionID: "   ",
+      description: "Blank session",
+      prompt: "Run task.",
+    };
+    enrichSubagentArgs(blankSessionArgs, {
+      workspaceRoot: tmpDir,
+      openchamberDataDir: dataDir,
+    });
+    expect("sessionID" in blankSessionArgs).toBe(false);
+    expect(blankSessionArgs.agent).toBe("general");
+
     // enrichSubagentArgs forwards homeDir/opencodeConfigDir and injects global skills even under OPENCODE_DISABLE_CLAUDE_CODE
     const args: Record<string, unknown> = {
       agent: "architect",
       skills: ["agents-global-only"],
       description: "Run review",
       prompt: "Audit diff.",
-      background: false,
+      hostExtra: "keep",
     };
     enrichSubagentArgs(args, {
       workspaceRoot,
@@ -462,6 +549,6 @@ describe("OpenChamber routing & augmented subagent module", () => {
       opencodeConfigDir: fakeOpencodeConfig,
     });
     expect(args.prompt).toContain("[SKILL: agents-global-only]\n# Agents Global Skill");
-    expect(args.background).toBe(false);
+    expect(args.hostExtra).toBe("keep");
   });
 });

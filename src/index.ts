@@ -18,9 +18,8 @@ import { createJsonErrorRecovery } from "./guards/json-error-recovery.js";
 import { createIntentGate } from "./transforms/intent-gate.js";
 import { createCompactionPreserver } from "./transforms/compaction.js";
 import {
-  SUBAGENT_BACKGROUND_DEFAULT_DESCRIPTION,
   updateSubagentDescriptionCategories,
-  buildAugmentedSubagentInputSchema,
+  augmentSubagentInputSchema,
   loadOpenChamberRoutingConfig,
   enrichSubagentArgs,
   parseModelRef,
@@ -83,7 +82,6 @@ export {
   SUBAGENT_CONTRACT_DIRECTIVE,
   SUBAGENT_CONTRACT_NO_NOTEPAD_DIRECTIVE,
   SUBAGENT_NOTEPAD_DIRECTIVE,
-  SUBAGENT_BACKGROUND_DEFAULT_DESCRIPTION,
   BUILTIN_ROUTING_CATEGORIES,
   AGENT_DEFAULT_ROUTING_CATEGORY,
   isAutoModelRef,
@@ -94,9 +92,8 @@ export {
   loadOpenChamberRoutingConfig,
   resolveSubagentRouting,
   formatRoutingCategoriesBlock,
-  buildAugmentedSubagentDescription,
   updateSubagentDescriptionCategories,
-  buildAugmentedSubagentInputSchema,
+  augmentSubagentInputSchema,
   resolveSkillMarkdown,
   prepareSubagentPrompt,
   enrichSubagentArgs,
@@ -130,70 +127,6 @@ export {
   SHARED_PROMPT_SECTIONS,
   renderPromptSections,
 } from "./agents/shared-sections.js";
-
-const BACKGROUNDABLE_TOOLS = new Set(["shell", "bash", "subagent", "task"]);
-const MAX_AUTO_BACKGROUND_MS = 10_000;
-
-export function createAutoBackgroundPromoter(options: {
-  defaultWaitMs?: number | undefined;
-  promote: (sessionID: string) => Promise<unknown> | unknown;
-}) {
-  const timers = new Map<string, ReturnType<typeof setTimeout>>();
-
-  function callKey(sessionID: string, callID?: string, tool?: string): string {
-    return `${sessionID}::${callID || tool || "call"}`;
-  }
-
-  return {
-    beforeToolExecute(event: {
-      tool: string;
-      sessionID?: string | undefined;
-      callID?: string | undefined;
-      id?: string | undefined;
-      args?: Record<string, unknown> | undefined;
-    }) {
-      const toolLower = event.tool.toLowerCase();
-      if (!BACKGROUNDABLE_TOOLS.has(toolLower) || !event.sessionID) return;
-      if (event.args?.background === true) return;
-      if (event.args?.background === false && typeof event.args?.wait_ms_before_async !== "number") {
-        return;
-      }
-
-      const rawWait =
-        typeof event.args?.wait_ms_before_async === "number"
-          ? event.args.wait_ms_before_async
-          : options.defaultWaitMs;
-      if (typeof rawWait !== "number" || !Number.isFinite(rawWait) || rawWait <= 0) return;
-
-      const waitMs = Math.min(Math.max(1, rawWait), MAX_AUTO_BACKGROUND_MS);
-      const key = callKey(event.sessionID, event.callID || event.id, toolLower);
-      const existing = timers.get(key);
-      if (existing) clearTimeout(existing);
-
-      const sessionID = event.sessionID;
-      const timer = setTimeout(() => {
-        timers.delete(key);
-        Promise.resolve(options.promote(sessionID)).catch(() => {});
-      }, waitMs);
-      timers.set(key, timer);
-    },
-
-    afterToolExecute(event: {
-      tool: string;
-      sessionID?: string | undefined;
-      callID?: string | undefined;
-      id?: string | undefined;
-    }) {
-      if (!event.sessionID) return;
-      const key = callKey(event.sessionID, event.callID || event.id, event.tool.toLowerCase());
-      const timer = timers.get(key);
-      if (timer) {
-        clearTimeout(timer);
-        timers.delete(key);
-      }
-    },
-  };
-}
 
 function toHostModelRef(ref: OpenChamberModelRef): { providerID: string; id: string; variant?: string } {
   return ref.variant
@@ -301,23 +234,6 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
         : undefined,
   });
 
-  const autoBackground = createAutoBackgroundPromoter({
-    defaultWaitMs: config.autoBackgroundMs,
-    promote: async (sessionID: string) => {
-      if (typeof v2Ctx.session?.background === "function") {
-        return await v2Ctx.session.background({ sessionID });
-      }
-      if (typeof v2Ctx.client?.session?.background === "function") {
-        return await v2Ctx.client.session.background({ sessionID });
-      }
-      if (typeof v2Ctx.client?.experimental?.session?.background === "function") {
-        return await v2Ctx.client.experimental.session.background({ sessionID });
-      }
-    },
-  });
-
-  let backgroundFlipArmed = false;
-
   if (v2Ctx.tool && typeof v2Ctx.tool.transform === "function") {
     await v2Ctx.tool.transform((editor) => {
       if (config.escalationGuardEnabled !== false && typeof editor.add === "function") {
@@ -337,10 +253,7 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
             typeof toolDraft.description === "string" ? toolDraft.description : "",
             routingConfig
           );
-          toolDraft.input = buildAugmentedSubagentInputSchema();
-          backgroundFlipArmed = toolDraft.description.startsWith(
-            SUBAGENT_BACKGROUND_DEFAULT_DESCRIPTION
-          );
+          toolDraft.input = augmentSubagentInputSchema(toolDraft.input);
         });
       }
     });
@@ -367,9 +280,6 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
           const sub = findSubagentToolEntry(tools);
           if (sub && typeof sub.description === "string") {
             sub.description = updateSubagentDescriptionCategories(sub.description, routingConfig);
-            backgroundFlipArmed = sub.description.startsWith(
-              SUBAGENT_BACKGROUND_DEFAULT_DESCRIPTION
-            );
           }
 
           const eventAgent = typeof event.agent === "string" ? event.agent : undefined;
@@ -398,16 +308,35 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
     await v2Ctx.tool.hook("execute.before", async (event: OpenCodeToolHookEvent) => {
       const args = (event.input || event.args || {}) as Record<string, unknown>;
       const toolLower = event.tool.toLowerCase();
-      const rawWaitMs = args.wait_ms_before_async;
 
-      if (toolLower === "subagent" || toolLower === "task") {
+      if (toolLower === "subagent") {
         enrichSubagentArgs(args, {
           workspaceRoot,
           categoryModels,
           openchamberDataDir: config.openchamberDataDir,
-          backgroundFlipArmed,
           notepadToolsEnabled: config.notepadToolsEnabled,
         });
+        if (
+          typeof args.sessionID === "string" &&
+          args.sessionID.trim() &&
+          (typeof args.agent !== "string" || !args.agent.trim())
+        ) {
+          let resolvedAgent: string | undefined;
+          if (typeof v2Ctx.session?.get === "function") {
+            try {
+              const info = (await v2Ctx.session.get({ sessionID: args.sessionID.trim() })) as
+                | { agent?: unknown; data?: { agent?: unknown } }
+                | undefined;
+              const raw = info?.agent ?? info?.data?.agent;
+              if (typeof raw === "string" && raw.trim()) {
+                resolvedAgent = raw.trim();
+              }
+            } catch {
+              // Fall back to default subagent when child session lookup fails.
+            }
+          }
+          args.agent = resolvedAgent ?? "general";
+        }
       }
 
       const merged = {
@@ -432,39 +361,24 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
         event.warning = warning.warning;
       }
 
-      autoBackground.beforeToolExecute({
-        ...merged,
-        args: rawWaitMs !== undefined ? { ...args, wait_ms_before_async: rawWaitMs } : args,
-      });
-
-      delete args.wait_ms_before_async;
-      if (toolLower === "subagent" || toolLower === "task") {
+      if (toolLower === "subagent") {
         for (const targetObj of [event.input, event.args]) {
           if (!targetObj || typeof targetObj !== "object") continue;
-          for (const key of ["agent", "model", "prompt", "background", "sessionID", "description"] as const) {
+          for (const key of ["agent", "model", "prompt", "sessionID", "description"] as const) {
             if (args[key] !== undefined) {
               targetObj[key] = args[key];
             } else {
               delete targetObj[key];
             }
           }
-          for (const stripped of ["category", "skills", "wait_ms_before_async"] as const) {
+          for (const stripped of ["category", "skills"] as const) {
             delete targetObj[stripped];
           }
         }
-      } else {
-        if (event.input) delete event.input.wait_ms_before_async;
-        if (event.args) delete event.args.wait_ms_before_async;
       }
     });
 
     await v2Ctx.tool.hook("execute.after", async (event: OpenCodeToolHookEvent) => {
-      autoBackground.afterToolExecute({
-        tool: event.tool,
-        sessionID: event.sessionID,
-        callID: event.callID || event.id,
-      });
-
       const args = event.input || event.args || {};
       const target = {
         tool: event.tool,

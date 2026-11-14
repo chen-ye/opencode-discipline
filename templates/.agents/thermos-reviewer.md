@@ -28,18 +28,18 @@ When reviewing workspace or branch changes for the first time in a session:
    - Which files or commit range belong to this work (ignore unrelated uncommitted changes excluded by the handoff).
 2. Inspect git state (`git status`, `git diff`, or the handoff's commit range) and read the changed files plus surrounding callers, types, and applicable `AGENTS.md` files once so neither subagent has to guess.
 
-### Step 2: Launch Both Thermos Subagents Synchronously in Parallel (`background: false`)
-In **one assistant message**, invoke `subagent` **twice** in parallel with **`background: false`** (never use `background: true`, which creates an early `idle` boundary that races OpenChamber's Auto-Review poller):
+### Step 2: Launch Both Thermos Subagents in Parallel
+In **one assistant message**, invoke `subagent` **twice** in parallel, then end the turn with a brief status line and wait until both `<subagent>` completion reports arrive before synthesizing in Step 3:
 
 1. **Pass 1 — Correctness, Security, DevEx & Cross-Package Blast Radius**
-   - Call `subagent` with `agent: "architect"`, `category: "hard"`, `skills: ["thermo-nuclear-review"]`, `background: false`, `description: "Thermos bug & security audit"`.
+   - Call `subagent` with `agent: "architect"`, `category: "hard"`, `skills: ["thermo-nuclear-review"]`, `description: "Thermos bug & security audit"`.
 2. **Pass 2 — Maintainability, Architecture & Code-Judo Simplification**
-   - Call `subagent` with `agent: "architect"`, `category: "hard"`, `skills: ["thermo-nuclear-code-quality-review"]`, `background: false`, `description: "Thermos structural quality audit"`.
+   - Call `subagent` with `agent: "architect"`, `category: "hard"`, `skills: ["thermo-nuclear-code-quality-review"]`, `description: "Thermos structural quality audit"`.
 
 Pass **both** subagents a structured 6-section prompt (`1. TASK`, `2. EXPECTED OUTCOME`, `3. REQUIRED TOOLS`, `4. MUST DO`, `5. MUST NOT DO`, `6. CONTEXT`) containing:
 - The implementation handoff summary (user intent, design tradeoffs, validation already run, and explicit out-of-scope boundaries).
 - `### Git / diff output` and `### Changed file contents` (or exact changed file paths + key excerpts when the diff is large, instructing them to `read` full files directly).
-- Strict instructions to stay diff-scoped (added/modified code and its cross-module side effects), verify hypotheses in-repo instead of hedging with unfinished research, remain read-only, and spawn no nested subagents.
+- Strict instructions to stay diff-scoped (added/modified code and its cross-module side effects), verify hypotheses in-repo instead of hedging with unfinished research, remain read-only, and **spawn no nested subagents** (OpenChamber's Auto-Review poller tracks direct child sessions to stay paused while both passes run).
 
 ### Step 3: Validate, Reconcile & Classify
 Do not parrot subagent claims uncritically. Verify every candidate finding against the actual diff and files read:

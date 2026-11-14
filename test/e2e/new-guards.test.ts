@@ -6,7 +6,6 @@ import { createDirectoryReadmeInjector } from "../../src/guards/directory-readme
 import { createToolUsageGuard } from "../../src/guards/tool-usage-guard";
 import { createJsonErrorRecovery } from "../../src/guards/json-error-recovery";
 import { createNotepadWriteGuard } from "../../src/guards/notepad-write-guard";
-import { createAutoBackgroundPromoter } from "../../src/index";
 import { GuardViolationError } from "../../src/types";
 
 describe("New Guards & Tools Black-Box & Harness Integration", () => {
@@ -78,7 +77,7 @@ describe("New Guards & Tools Black-Box & Harness Integration", () => {
     expect(ctx.result).toContain("STOP and do this NOW");
   });
 
-  it("Test 4: notepadWriteGuard blocks overwrites to .omo/notepads/ and autoBackgroundPromoter promotes slow calls via session.background", async () => {
+  it("Test 4: notepadWriteGuard blocks overwrites to .omo/notepads/", async () => {
     const notepadGuard = createNotepadWriteGuard();
     expect(() =>
       notepadGuard.beforeToolExecute({
@@ -86,22 +85,6 @@ describe("New Guards & Tools Black-Box & Harness Integration", () => {
         args: { filePath: ".omo/notepads/learnings.md", content: "overwrite" },
       })
     ).toThrow(GuardViolationError);
-
-    const promoted: string[] = [];
-    const promoter = createAutoBackgroundPromoter({
-      defaultWaitMs: 25,
-      promote: (sessionID) => {
-        promoted.push(sessionID);
-      },
-    });
-    promoter.beforeToolExecute({
-      tool: "shell",
-      sessionID: "ses_e2e_bg",
-      callID: "call_1",
-      args: { command: "bun run dev" },
-    });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(promoted).toEqual(["ses_e2e_bg"]);
   });
 
   it("Test 5: Live server session end-to-end integration with harness client", async () => {

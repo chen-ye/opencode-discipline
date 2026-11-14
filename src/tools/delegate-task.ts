@@ -42,14 +42,6 @@ ${REPORTING_INTEGRITY_SECTION}
 
 `;
 
-export const SUBAGENT_BACKGROUND_DEFAULT_DESCRIPTION = [
-  "Spawns an agent in a child session to work on the specified task.",
-  "The output includes a sessionID you can pass back later to continue that specific conversation with the subagent.",
-  "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
-  "Background (default) launches it asynchronously and returns immediately; you are notified when it finishes.",
-  "Foreground (background: false) runs the subagent to completion and returns its final response — use it only when the result is the direct input to your next step.",
-].join("\n");
-
 export const BUILTIN_ROUTING_CATEGORIES: ReadonlyArray<{
   readonly id: BuiltinRoutingCategoryId;
   readonly name: string;
@@ -415,24 +407,153 @@ export function formatRoutingCategoriesBlock(routingConfig: EffectiveRoutingConf
   return `Available routing categories:\n${lines.join("\n")}`;
 }
 
-export function buildAugmentedSubagentDescription(routingConfig: EffectiveRoutingConfig): string {
-  const categoriesBlock = formatRoutingCategoriesBlock(routingConfig);
-  return categoriesBlock
-    ? `${SUBAGENT_BACKGROUND_DEFAULT_DESCRIPTION}\n\n${categoriesBlock}`
-    : SUBAGENT_BACKGROUND_DEFAULT_DESCRIPTION;
+const ROUTING_CATEGORIES_HEADER = "\n\nAvailable routing categories:\n";
+const SUBAGENTS_SECTION_MARKER = "\n\nAvailable subagents:";
+
+function stripRoutingCategoriesBlock(description: string): string {
+  const startIdx = description.indexOf(ROUTING_CATEGORIES_HEADER);
+  if (startIdx >= 0) {
+    const subagentsIdx = description.indexOf(SUBAGENTS_SECTION_MARKER, startIdx);
+    const prefix = description.slice(0, startIdx);
+    const suffix = subagentsIdx >= 0 ? description.slice(subagentsIdx) : "";
+    return `${prefix}${suffix}`;
+  }
+  if (description.startsWith("Available routing categories:\n")) {
+    const subagentsIdx = description.indexOf(SUBAGENTS_SECTION_MARKER);
+    return subagentsIdx >= 0 ? description.slice(subagentsIdx).replace(/^\n+/, "") : "";
+  }
+  return description;
 }
 
 export function updateSubagentDescriptionCategories(
   existingDescription: string,
   routingConfig: EffectiveRoutingConfig
 ): string {
-  const subagentsMarker = "\n\nAvailable subagents:";
-  const markerIdx = existingDescription.indexOf(subagentsMarker);
-  const trailingSubagents = markerIdx >= 0 ? existingDescription.slice(markerIdx) : "";
-  return `${buildAugmentedSubagentDescription(routingConfig)}${trailingSubagents}`;
+  const cleaned = stripRoutingCategoriesBlock(existingDescription);
+  const categoriesBlock = formatRoutingCategoriesBlock(routingConfig);
+  if (!categoriesBlock) {
+    return cleaned;
+  }
+  if (!cleaned.trim()) {
+    return categoriesBlock;
+  }
+  if (cleaned.startsWith("Available subagents:")) {
+    return `${categoriesBlock}\n\n${cleaned}`;
+  }
+  const subagentsIdx = cleaned.indexOf(SUBAGENTS_SECTION_MARKER);
+  if (subagentsIdx >= 0) {
+    const head = cleaned.slice(0, subagentsIdx);
+    const tail = cleaned.slice(subagentsIdx);
+    return head ? `${head}\n\n${categoriesBlock}${tail}` : `${categoriesBlock}${tail}`;
+  }
+  return `${cleaned}\n\n${categoriesBlock}`;
 }
 
-export function buildAugmentedSubagentInputSchema(): Record<string, unknown> {
+const CATEGORY_PROPERTY = {
+  type: "string",
+  description:
+    "OpenChamber routing category ID or name (e.g., trivial, research, implement, hard, or any custom category configured in routing.json). Selects the category's configured model/variant and injects its domain context.",
+};
+
+const SKILLS_PROPERTY = {
+  type: "array",
+  items: { type: "string" },
+  description:
+    "Optional list of skill IDs (workspace or global) to resolve and inject into the subagent prompt.",
+};
+
+const MODEL_PROPERTY_DESCRIPTION =
+  "NEVER set this unless the user explicitly asks for a particular model or variant. Use category instead to select a difficulty/routing tier.";
+
+function isJsonSchemaWithProperties(
+  value: unknown
+): value is Record<string, unknown> & { properties: Record<string, unknown> } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.properties === "object" &&
+    record.properties !== null &&
+    !Array.isArray(record.properties)
+  );
+}
+
+function extractHostJsonSchema(
+  existingInput: unknown
+): (Record<string, unknown> & { properties: Record<string, unknown> }) | undefined {
+  if (isJsonSchemaWithProperties(existingInput)) {
+    return existingInput;
+  }
+  if (existingInput && (typeof existingInput === "object" || typeof existingInput === "function")) {
+    const standard = (existingInput as { "~standard"?: unknown })["~standard"];
+    if (standard && typeof standard === "object") {
+      const jsonSchemaApi = (standard as { jsonSchema?: { input?: unknown } }).jsonSchema;
+      if (jsonSchemaApi && typeof jsonSchemaApi.input === "function") {
+        try {
+          const converted = jsonSchemaApi.input({ target: "draft-2020-12" });
+          if (isJsonSchemaWithProperties(converted)) {
+            return converted;
+          }
+        } catch {
+          // Fall back to default subagent schema when host Standard JSON Schema conversion fails.
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+export function augmentSubagentInputSchema(existingInput?: unknown): Record<string, unknown> {
+  const hostSchema = extractHostJsonSchema(existingInput);
+  if (hostSchema) {
+    const mergedProperties: Record<string, unknown> = { ...hostSchema.properties };
+    const existingAgent = mergedProperties.agent;
+    if (existingAgent && typeof existingAgent === "object" && !Array.isArray(existingAgent)) {
+      const agentObj = existingAgent as Record<string, unknown>;
+      const baseDesc = typeof agentObj.description === "string" ? agentObj.description : "";
+      mergedProperties.agent = {
+        ...agentObj,
+        description: baseDesc.includes("Optional when category is provided")
+          ? baseDesc
+          : baseDesc
+            ? `${baseDesc} Optional when category is provided.`
+            : "The type of specialized agent to use for this task. Optional when category is provided.",
+      };
+    } else {
+      mergedProperties.agent = {
+        type: "string",
+        description:
+          "The type of specialized agent to use for this task (e.g., explore, librarian, architect, analyst, critic, designer, reviewer, general). Optional when category is provided.",
+      };
+    }
+
+    mergedProperties.category = CATEGORY_PROPERTY;
+    mergedProperties.skills = SKILLS_PROPERTY;
+
+    const existingModel = mergedProperties.model;
+    if (existingModel && typeof existingModel === "object" && !Array.isArray(existingModel)) {
+      mergedProperties.model = {
+        ...(existingModel as Record<string, unknown>),
+        description: MODEL_PROPERTY_DESCRIPTION,
+      };
+    } else {
+      mergedProperties.model = {
+        type: "string",
+        description: MODEL_PROPERTY_DESCRIPTION,
+      };
+    }
+
+    const baseRequired = Array.isArray(hostSchema.required)
+      ? hostSchema.required.filter((item): item is string => typeof item === "string" && item !== "agent")
+      : ["description", "prompt"];
+
+    return {
+      ...hostSchema,
+      type: typeof hostSchema.type === "string" ? hostSchema.type : "object",
+      properties: mergedProperties,
+      required: baseRequired,
+    };
+  }
+
   return {
     type: "object",
     properties: {
@@ -441,11 +562,7 @@ export function buildAugmentedSubagentInputSchema(): Record<string, unknown> {
         description:
           "The type of specialized agent to use for this task (e.g., explore, librarian, architect, analyst, critic, designer, reviewer, general). Optional when category is provided.",
       },
-      category: {
-        type: "string",
-        description:
-          "OpenChamber routing category ID or name (e.g., trivial, research, implement, hard, or any custom category configured in routing.json). Selects the category's configured model/variant and injects its domain context.",
-      },
+      category: CATEGORY_PROPERTY,
       description: {
         type: "string",
         description: "A short 3-5 word label for the task, displayed to the user.",
@@ -454,30 +571,15 @@ export function buildAugmentedSubagentInputSchema(): Record<string, unknown> {
         type: "string",
         description: "The task for the subagent to perform.",
       },
-      skills: {
-        type: "array",
-        items: { type: "string" },
-        description: "Optional list of skill IDs (workspace or global) to resolve and inject into the subagent prompt.",
-      },
+      skills: SKILLS_PROPERTY,
       model: {
         type: "string",
-        description:
-          "NEVER set this unless the user explicitly asks for a particular model or variant. Use category instead to select a difficulty/routing tier.",
+        description: MODEL_PROPERTY_DESCRIPTION,
       },
       sessionID: {
         type: "string",
         pattern: "^ses",
         description: "Send a follow-up to an existing subagent, running or finished. Omit to start a new one.",
-      },
-      background: {
-        type: "boolean",
-        description:
-          "Run the subagent in the background (default: true). Set background: false only when the result is the direct input to your next step.",
-      },
-      wait_ms_before_async: {
-        type: "number",
-        description:
-          "Milliseconds to wait for the subagent to finish before promoting it to the background (500 to 10000).",
       },
     },
     required: ["description", "prompt"],
@@ -710,7 +812,6 @@ export interface EnrichSubagentOptions {
   categoryModels?: CategoryModelMap | undefined;
   openchamberDataDir?: string | undefined;
   routingConfig?: EffectiveRoutingConfig | undefined;
-  backgroundFlipArmed?: boolean | undefined;
   homeDir?: string | undefined;
   opencodeConfigDir?: string | undefined;
   notepadToolsEnabled?: boolean | undefined;
@@ -727,7 +828,13 @@ export function enrichSubagentArgs(
   const rawCategory = asNonEmptyString(args.category);
   const rawModel = asNonEmptyString(args.model);
   const rawAgent = asNonEmptyString(args.agent);
-  const isResume = Boolean(asNonEmptyString(args.sessionID));
+  const normalizedSessionID = asNonEmptyString(args.sessionID);
+  const isResume = Boolean(normalizedSessionID);
+  if (normalizedSessionID) {
+    args.sessionID = normalizedSessionID;
+  } else {
+    delete args.sessionID;
+  }
 
   const decision = resolveSubagentRouting(
     {
@@ -749,14 +856,6 @@ export function enrichSubagentArgs(
     args.model = decision.model;
   } else {
     delete args.model;
-  }
-
-  const hasWaitBeforeAsync =
-    typeof args.wait_ms_before_async === "number" &&
-    Number.isFinite(args.wait_ms_before_async) &&
-    args.wait_ms_before_async > 0;
-  if (args.background === undefined && !hasWaitBeforeAsync && options?.backgroundFlipArmed) {
-    args.background = true;
   }
 
   if (typeof args.prompt === "string") {

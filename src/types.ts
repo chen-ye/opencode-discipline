@@ -63,22 +63,11 @@ export interface OpenCodeV2ToolDefinition {
   execute: (input: unknown, context?: unknown) => Promise<unknown>;
 }
 
-export interface BackgroundCapableClient {
-  session?: {
-    background?: (input: { sessionID: string }) => Promise<unknown>;
-  } | undefined;
-  experimental?: {
-    session?: {
-      background?: (input: { sessionID: string }) => Promise<unknown>;
-    } | undefined;
-  } | undefined;
-}
-
 export interface OpenCodeV2Context extends Omit<PluginContext, "client" | "session" | "tool" | "agent"> {
   location?: { directory?: string; worktree?: string } | undefined;
   directory?: string | undefined;
   worktree?: string | undefined;
-  client?: (OpencodeClient & BackgroundCapableClient) | undefined;
+  client?: OpencodeClient | undefined;
   session?: {
     hook?: (
       name: "context" | "prompt" | "compaction",
@@ -92,7 +81,6 @@ export interface OpenCodeV2Context extends Omit<PluginContext, "client" | "sessi
       resume?: boolean;
     }) => Promise<unknown>;
     interrupt?: (input: { sessionID: string; resume?: boolean }) => Promise<unknown>;
-    background?: (input: { sessionID: string }) => Promise<unknown>;
     switchModel?: (input: {
       sessionID: string;
       model: { id: string; providerID: string; variant?: string | undefined };
@@ -140,7 +128,6 @@ export interface PluginConfig {
   intentGateEnabled?: boolean | undefined;
   bashGuardEnabled?: boolean | undefined;
   codeModeGuardEnabled?: boolean | undefined;
-  autoBackgroundMs?: number | undefined;
   categoryModels?: CategoryModelMap | undefined;
   openchamberDataDir?: string | undefined;
   escalationGuardEnabled?: boolean | undefined;

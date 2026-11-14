@@ -71,7 +71,7 @@ const READ_ONLY_TOOLS = new Set([
   "question",
   "skill",
 ]);
-const TRACKED_ACTION_TOOLS = new Set(["shell", "bash", "write", "edit", "execute", "subagent", "task"]);
+const TRACKED_ACTION_TOOLS = new Set(["shell", "bash", "write", "edit", "execute", "subagent"]);
 const MUTATING_BLOCKED_TOOLS = new Set(["shell", "bash", "write", "edit", "execute"]);
 const MAX_TRACE_ENTRIES = 8;
 const MAX_CONSECUTIVE_PROBE_FAILURES = 2;
@@ -495,7 +495,7 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
       if (toolLower === "escalate_to_stronger" || toolLower === "return_to_executor") {
         return;
       }
-      if (toolLower === "subagent" || toolLower === "task") {
+      if (toolLower === "subagent") {
         const targetAgent =
           typeof context.args?.agent === "string" ? context.args.agent.trim().toLowerCase() : "";
         if (targetAgent === "architect") {

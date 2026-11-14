@@ -153,7 +153,6 @@ describe("Agent Registration Black-Box E2E Tests", () => {
         category: "ui-polish",
         description: "Polish login button",
         prompt: "Update the login button spacing.",
-        background: false,
       });
       routedHarness.mockProvider.enqueueText("Child subagent finished UI polish.");
       routedHarness.mockProvider.enqueueText("Parent verified UI polish.");

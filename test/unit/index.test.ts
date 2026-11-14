@@ -5,7 +5,6 @@ import * as path from "node:path";
 import {
   plugin,
   setup,
-  createAutoBackgroundPromoter,
 } from "../../src/index.js";
 
 describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
@@ -44,20 +43,28 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
     fs.rmSync(tmpDataDir, { recursive: true, force: true });
   });
 
-  it("augments native subagent (preserving Available subagents), refreshes categories in context hook, promotes wait_ms_before_async, and appends advisories in execute.after", async () => {
+  it("augments native subagent (preserving host header and Available subagents), refreshes categories in context hook, and appends advisories in execute.after", async () => {
     expect(plugin.id).toBe("opencode-discipline");
     expect("server" in (plugin as Record<string, unknown>)).toBe(false);
 
     const addedTools: unknown[] = [];
     const updatedTools: Record<string, { description: string; input?: unknown }> = {};
     const sessionHooks: Record<string, (event: any) => Promise<void>> = {};
-    const promotedSessions: string[] = [];
     let beforeHookFn: ((event: any) => Promise<void>) | undefined;
     let afterHookFn: ((event: any) => Promise<void>) | undefined;
 
     const subagentDraft = {
       description: "original subagent description\n\nAvailable subagents:\n- explore: Fast search",
-      input: { type: "object" },
+      input: {
+        type: "object",
+        properties: {
+          agent: { type: "string", description: "Target agent." },
+          description: { type: "string", description: "Short label." },
+          prompt: { type: "string", description: "Task body." },
+          sessionID: { type: "string" },
+        },
+        required: ["agent", "description", "prompt"],
+      },
     };
 
     await setup(
@@ -67,9 +74,8 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
           hook: async (name: string, fn: (event: any) => Promise<void>) => {
             sessionHooks[name] = fn;
           },
-          background: async ({ sessionID }: { sessionID: string }) => {
-            promotedSessions.push(sessionID);
-          },
+          get: async ({ sessionID }: { sessionID: string }) =>
+            sessionID === "ses_existing_architect" ? { id: sessionID, agent: "architect" } : undefined,
         },
         tool: {
           transform: async (cb) => {
@@ -93,24 +99,31 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
       { openchamberDataDir: tmpDataDir }
     );
 
-    // Paired absence + presence check: zero duplicate delegation tools added, escalation and notepad tools registered, and native subagent augmented while keeping Available subagents
+    // Paired absence + presence check: zero duplicate delegation tools added, escalation and notepad tools registered, and native subagent augmented while keeping host header & Available subagents
     expect(addedTools.map((t) => (t as { name?: string }).name)).toEqual([
       "escalate_to_stronger",
       "return_to_executor",
       "append_note",
       "read_notes",
     ]);
-    expect(updatedTools.subagent?.description).toContain(
-      "Background (default) launches it asynchronously and returns immediately; you are notified when it finishes."
-    );
+    expect(updatedTools.subagent?.description).toContain("original subagent description");
     expect(updatedTools.subagent?.description).toContain(
       "- custom-lane (Custom Lane): Specialized verification lane."
     );
     expect(updatedTools.subagent?.description).toContain(
       "Available subagents:\n- explore: Fast search"
     );
+    const transformedSchema = updatedTools.subagent?.input as {
+      properties?: Record<string, unknown>;
+      required?: string[];
+    };
+    expect("category" in (transformedSchema.properties || {})).toBe(true);
+    expect("skills" in (transformedSchema.properties || {})).toBe(true);
+    expect("background" in (transformedSchema.properties || {})).toBe(false);
+    expect("wait_ms_before_async" in (transformedSchema.properties || {})).toBe(false);
+    expect(transformedSchema.required).toEqual(["description", "prompt"]);
 
-    // Context hook refreshes routing categories while preserving trailing Available subagents
+    // Context hook refreshes routing categories while preserving host header and trailing Available subagents
     fs.writeFileSync(
       path.join(tmpDataDir, "routing.json"),
       JSON.stringify({
@@ -133,6 +146,8 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
       },
     };
     await sessionHooks["context"]!(contextEvent);
+    expect(contextEvent.tools.subagent.description).toContain("original subagent description");
+    expect(contextEvent.tools.subagent.description).not.toContain("custom-lane");
     expect(contextEvent.tools.subagent.description).toContain(
       "- live-added (Live Added): Added without server restart."
     );
@@ -159,7 +174,7 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
       "utf8"
     );
 
-    // execute.before enriches subagent call, flips omitted background to true, and strips category/skills
+    // execute.before enriches subagent call without injecting background and strips category/skills
     const subagentEvent = {
       tool: "subagent",
       sessionID: "ses_parent",
@@ -172,63 +187,37 @@ describe("Pure OpenCode v2 Plugin Entrypoint (`src/index.ts`)", () => {
     await beforeHookFn!(subagentEvent);
     expect(subagentEvent.input.agent).toBe("general");
     expect(subagentEvent.input.model).toBe("openai/gpt-4o#high");
-    expect(subagentEvent.input.background).toBe(true);
+    expect("background" in subagentEvent.input).toBe(false);
     expect("category" in subagentEvent.input).toBe(false);
     expect(subagentEvent.input.prompt).toContain("[SUBAGENT CONTRACT]");
     expect(subagentEvent.input.prompt).not.toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
     expect(subagentEvent.input.prompt).toContain('<Category_Context name="implement" label="Implement">');
 
-    // execute.before with wait_ms_before_async: strips wait_ms_before_async from input, keeps foreground, and promotes after timer
-    const timedSubagentEvent = {
+    // execute.before on sessionID resume without agent resolves the child session's existing agent (preventing v2.3.0 "Agent undefined cannot run as a subagent")
+    const resumeArchitectEvent = {
       tool: "subagent",
-      sessionID: "ses_timed_subagent",
-      id: "call_timed_sub_1",
+      sessionID: "ses_parent",
       input: {
-        category: "implement",
-        description: "Timed subagent",
-        prompt: "Run timed check",
-        wait_ms_before_async: 20,
+        sessionID: "ses_existing_architect",
+        description: "Follow up",
+        prompt: "Check line 42 as well.",
       } as Record<string, unknown>,
     };
-    await beforeHookFn!(timedSubagentEvent);
-    expect("wait_ms_before_async" in timedSubagentEvent.input).toBe(false);
-    expect(timedSubagentEvent.input.background).toBeUndefined();
-    await new Promise((r) => setTimeout(r, 45));
-    expect(promotedSessions).toContain("ses_timed_subagent");
+    await beforeHookFn!(resumeArchitectEvent);
+    expect(resumeArchitectEvent.input.agent).toBe("architect");
+    expect(resumeArchitectEvent.input.prompt).toBe("Check line 42 as well.");
 
-    // Fast completion, NaN wait_ms_before_async, and explicit background: false do not fire promotion
-    const nonPromoted: string[] = [];
-    const promoter = createAutoBackgroundPromoter({
-      defaultWaitMs: 30,
-      promote: (sid) => {
-        nonPromoted.push(sid);
-      },
-    });
-    promoter.beforeToolExecute({
-      tool: "shell",
-      sessionID: "ses_fast",
-      callID: "call_fast_1",
-      args: { command: "echo hi" },
-    });
-    promoter.afterToolExecute({
-      tool: "shell",
-      sessionID: "ses_fast",
-      callID: "call_fast_1",
-    });
-    promoter.beforeToolExecute({
+    const resumeUnknownEvent = {
       tool: "subagent",
-      sessionID: "ses_explicit_fg",
-      callID: "call_fg_1",
-      args: { background: false },
-    });
-    promoter.beforeToolExecute({
-      tool: "shell",
-      sessionID: "ses_nan",
-      callID: "call_nan_1",
-      args: { wait_ms_before_async: Number.NaN },
-    });
-    await new Promise((r) => setTimeout(r, 55));
-    expect(nonPromoted).toEqual([]);
+      sessionID: "ses_parent",
+      input: {
+        sessionID: "ses_unknown_child",
+        description: "Follow up",
+        prompt: "Continue.",
+      } as Record<string, unknown>,
+    };
+    await beforeHookFn!(resumeUnknownEvent);
+    expect(resumeUnknownEvent.input.agent).toBe("general");
 
     // execute.after: grep output appends [Agent Usage Reminder] as a separate text block
     const grepOutput = "match line\n".repeat(10);
