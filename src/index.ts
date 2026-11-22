@@ -434,8 +434,22 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
             const modelRef = parseModelRef(agent.model);
             if (modelRef) draft.model = toHostModelRef(modelRef);
           }
+          const nextPermissions = [...((draft.permissions as unknown[]) || [])];
           if (agent.permissions && agent.permissions.length > 0) {
-            draft.permissions = [...((draft.permissions as unknown[]) || []), ...agent.permissions];
+            nextPermissions.push(...agent.permissions);
+          }
+          if (config.notepadToolsEnabled !== false) {
+            const hasExplicitRule = (toolName: string) =>
+              (agent.permissions ?? []).some((rule) => rule.action === toolName && rule.resource === "*");
+            if (!hasExplicitRule("append_note")) {
+              nextPermissions.push({ action: "append_note", resource: "*", effect: "allow" });
+            }
+            if (!hasExplicitRule("read_notes")) {
+              nextPermissions.push({ action: "read_notes", resource: "*", effect: "allow" });
+            }
+          }
+          if (nextPermissions.length > 0) {
+            draft.permissions = nextPermissions;
           }
         });
       }

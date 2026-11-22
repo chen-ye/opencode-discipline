@@ -101,7 +101,16 @@ Prompt body`;
       { action: "edit", resource: "*", effect: "deny" },
     ]);
 
-    for (const subId of ["explore", "librarian", "architect", "analyst", "critic", "reviewer"] as const) {
+    const explore = agents.find((a) => a.id === "explore");
+    expect(explore?.mode).toBe("subagent");
+    expect(explore?.permissions).toEqual([
+      { action: "write", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "deny" },
+      { action: "append_note", resource: "*", effect: "allow" },
+      { action: "read_notes", resource: "*", effect: "allow" },
+    ]);
+
+    for (const subId of ["librarian", "architect", "analyst", "critic", "reviewer"] as const) {
       const sub = agents.find((a) => a.id === subId);
       expect(sub?.mode).toBe("subagent");
       expect(sub?.permissions).toEqual([
@@ -173,5 +182,50 @@ describe("Agent Registration in OpenCode v2 (`setup`)", () => {
       id: "gemini-4-carbon",
       variant: "high",
     });
+  });
+
+  it("appends append_note and read_notes allow rules after host wildcard deny rules", async () => {
+    const updatedAgents = new Map<string, any>();
+
+    const mockEditor = {
+      update: (id: string, fn: (draft: any) => void) => {
+        const draft: any =
+          id === "explore"
+            ? {
+                id,
+                permissions: [
+                  { action: "*", resource: "*", effect: "deny" },
+                  { action: "read", resource: "*", effect: "allow" },
+                ],
+              }
+            : { id, permissions: [] };
+        fn(draft);
+        updatedAgents.set(id, draft);
+      },
+    };
+
+    await setup({
+      location: { directory: process.cwd() },
+      agent: {
+        transform: async (callback: (editor: any) => void) => {
+          callback(mockEditor);
+        },
+      },
+    } as any);
+
+    expect(updatedAgents.get("explore")?.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "read", resource: "*", effect: "allow" },
+      { action: "write", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "deny" },
+      { action: "append_note", resource: "*", effect: "allow" },
+      { action: "read_notes", resource: "*", effect: "allow" },
+    ]);
+    expect(updatedAgents.get("architect")?.permissions).toEqual([
+      { action: "write", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "deny" },
+      { action: "append_note", resource: "*", effect: "allow" },
+      { action: "read_notes", resource: "*", effect: "allow" },
+    ]);
   });
 });

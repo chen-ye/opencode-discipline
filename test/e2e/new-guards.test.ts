@@ -141,36 +141,54 @@ describe("New Guards & Tools Black-Box & Harness Integration", () => {
   }, 40_000);
 
   it("Test 7: Read-only explore subagent (write: deny, edit: deny) can invoke append_note and read_notes out-of-tree", async () => {
-    const exploreSession = await harness.createSession({
-      agent: "explore",
-      title: "Explore Out-of-Tree Notes E2E",
+    const exploreHarness = await createRealOpenCodeHarness({
+      opencodeConfig: {
+        permission: {},
+      },
     });
-    const sessionId = exploreSession.id || exploreSession.data?.id;
+    try {
+      const exploreSession = await exploreHarness.createSession({
+        agent: "explore",
+        title: "Explore Out-of-Tree Notes E2E",
+      });
+      const sessionId = exploreSession.id || exploreSession.data?.id;
 
-    harness.mockProvider.enqueueToolCall("append_note", {
-      category: "learning",
-      content: "Found auth token parser in src/auth.ts",
-      plan_id: "plan-e2e",
-    });
-    harness.mockProvider.enqueueToolCall("read_notes", {
-      category: "learning",
-      plan_id: "plan-e2e",
-    });
-    harness.mockProvider.enqueueText("Recorded and verified project note.");
+      exploreHarness.mockProvider.enqueueToolCall("append_note", {
+        category: "learning",
+        content: "Found auth token parser in src/auth.ts",
+        plan_id: "plan-e2e",
+      });
+      exploreHarness.mockProvider.enqueueToolCall("read_notes", {
+        category: "learning",
+        plan_id: "plan-e2e",
+      });
+      exploreHarness.mockProvider.enqueueText("Recorded and verified project note.");
 
-    await harness.promptSession(sessionId, "Inspect auth and record your finding");
-    await fetch(`${harness.url}/api/experimental/session/${sessionId}/wait`, {
-      method: "POST",
-      headers: { Authorization: harness.authHeader },
-    });
+      await exploreHarness.promptSession(sessionId, "Inspect auth and record your finding");
+      await fetch(`${exploreHarness.url}/api/experimental/session/${sessionId}/wait`, {
+        method: "POST",
+        headers: { Authorization: exploreHarness.authHeader },
+      });
 
-    const recorded = harness.mockProvider.getRecordedRequests();
-    const lastBody = recorded.at(-1)?.body;
-    const rawMessages =
-      lastBody && typeof lastBody === "object" ? (lastBody as { messages?: unknown }).messages : undefined;
-    const lastMessages = JSON.stringify(Array.isArray(rawMessages) ? rawMessages : []);
-    expect(lastMessages).toContain("Appended learning note");
-    expect(lastMessages).toContain("Found auth token parser in src/auth.ts");
-    expect(fs.existsSync(path.join(harness.workspaceDir, ".omo"))).toBe(false);
+      const recorded = exploreHarness.mockProvider.getRecordedRequests();
+      const firstBody = recorded[0]?.body as
+        | { tools?: Array<{ name?: string; function?: { name?: string } }> }
+        | undefined;
+      const exposedTools = (firstBody?.tools ?? []).map((t) => t.function?.name || t.name);
+      expect(exposedTools).toContain("append_note");
+      expect(exposedTools).toContain("read_notes");
+      expect(exposedTools).not.toContain("write");
+      expect(exposedTools).not.toContain("edit");
+
+      const lastBody = recorded.at(-1)?.body;
+      const rawMessages =
+        lastBody && typeof lastBody === "object" ? (lastBody as { messages?: unknown }).messages : undefined;
+      const lastMessages = JSON.stringify(Array.isArray(rawMessages) ? rawMessages : []);
+      expect(lastMessages).toContain("Appended learning note");
+      expect(lastMessages).toContain("Found auth token parser in src/auth.ts");
+      expect(fs.existsSync(path.join(exploreHarness.workspaceDir, ".omo"))).toBe(false);
+    } finally {
+      await exploreHarness.dispose();
+    }
   }, 30_000);
 });
