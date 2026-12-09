@@ -1,6 +1,13 @@
 {
   "name": "opencode-discipline",
   "version": "0.1.0",
+  "description": "Deterministic OpenCode v2 plugin and agent orchestration framework with strict tool guards, OpenChamber workflow integration, and zero-token local E2E testing.",
+  "license": "MIT",
+  "author": "Chen Ye <cye@alumni.brown.edu>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chen-ye/opencode-discipline.git"
+  },
   "type": "module",
   "main": "./index.ts",
   "scripts": {
@@ -9,10 +16,11 @@
     "lint": "bun x oxlint"
   },
   "files": [
-    "dist",
+    "index.ts",
     "src",
     "templates",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "devDependencies": {
     "@ai-sdk/openai-compatible": "^3.0.62",
