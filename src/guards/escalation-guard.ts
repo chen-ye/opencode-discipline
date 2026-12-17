@@ -248,7 +248,7 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
     }
   }
 
-  async function evaluateStruggleWithDecision1(state: EscalationSessionState): Promise<boolean> {
+  async function evaluateStruggleWithDecision2(state: EscalationSessionState): Promise<boolean> {
     if (
       !decisionStruggleEnabled ||
       !validatedEndpoint ||
@@ -270,7 +270,7 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
         headers: { "content-type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
-          model: "gemini-decision-1",
+          model: "gemini-decision-2",
           input: `Recent executor tool trace:\n${traceText}`,
           questions: {
             struggling: {
@@ -554,9 +554,9 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
 
       if (decisionStruggleEnabled && state.stepsSinceDecisionCheck >= decisionMinSteps) {
         state.stepsSinceDecisionCheck = 0;
-        const struggling = await evaluateStruggleWithDecision1(state);
+        const struggling = await evaluateStruggleWithDecision2(state);
         if (struggling) {
-          const reason = "Decision-1 detected execution thrashing or unknown unknowns";
+          const reason = "Decision-2 detected execution thrashing or unknown unknowns";
           await transitionToEscalated(context.sessionID, state, reason, context);
         }
       }

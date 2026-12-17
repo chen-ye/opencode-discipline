@@ -257,7 +257,7 @@ describe("Escalation Guard (`src/guards/escalation-guard.ts`)", () => {
     ).not.toThrow();
   });
 
-  it("validates loopback decisionEndpoint, evaluates thrashing via gemini-decision-1, and circuit-breaks after consecutive probe errors", async () => {
+  it("validates loopback decisionEndpoint, evaluates thrashing via gemini-decision-2, and circuit-breaks after consecutive probe errors", async () => {
     expect(validateDecisionEndpoint("https://evil.example.com/v1beta/decisions")).toBeNull();
     expect(validateDecisionEndpoint("file:///etc/passwd")).toBeNull();
     expect(validateDecisionEndpoint("http://127.0.0.1:4006/v1beta/decisions")).toBe(
@@ -271,7 +271,7 @@ describe("Escalation Guard (`src/guards/escalation-guard.ts`)", () => {
         const body = (await req.json()) as { model?: string; input?: string };
         receivedPayloads.push(body);
         return Response.json({
-          model: "gemini-decision-1",
+          model: "gemini-decision-2",
           answers: {
             struggling: { noul: 0.89, confidence: 0.89 },
           },
@@ -303,12 +303,12 @@ describe("Escalation Guard (`src/guards/escalation-guard.ts`)", () => {
         await guard.afterToolExecute(event);
         if (i === 3) {
           expect(String(event.result)).toContain("[ESCALATED TO google/gemini-4-carbon#high]");
-          expect(String(event.result)).toContain("Decision-1 detected execution thrashing");
+          expect(String(event.result)).toContain("Decision-2 detected execution thrashing");
         }
       }
 
       expect(receivedPayloads).toHaveLength(1);
-      expect(receivedPayloads[0]?.model).toBe("gemini-decision-1");
+      expect(receivedPayloads[0]?.model).toBe("gemini-decision-2");
       expect(switches).toEqual([
         {
           sessionID: "ses_thrash",

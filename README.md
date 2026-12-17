@@ -72,7 +72,7 @@ Configure `opencode-discipline` via `.opencode/opencode.json` or `opencode.jsonc
 | **IntentGate `ulw`** | `src/transforms/intent-gate.ts` | Detects ultrawork keywords and injects execution directives in OpenCode v2 `prompt` and `context` hooks. |
 | **Compaction Context Preserver** | `src/transforms/compaction.ts` | Preserves critical discipline directives across OpenCode v2 session compaction events. |
 | **Out-of-Tree Notepad Tools** | `src/tools/notepad-tools.ts` | Serialized `append_note` and `read_notes` tools stored under `<openchamberDataDir>/notepads/` (callable by read-only subagents and surfaced across compaction). |
-| **Same-Session Escalation Guard** | `src/guards/escalation-guard.ts` | Registers `escalate_to_stronger` / `return_to_executor` for `Executor`, auto-escalates via `session.switchModel` on 2-strike failures or `gemini-decision-1` thrashing checks, and falls back to `GuardViolationError` if `switchModel` is unavailable. |
+| **Same-Session Escalation Guard** | `src/guards/escalation-guard.ts` | Registers `escalate_to_stronger` / `return_to_executor` for `Executor`, auto-escalates via `session.switchModel` on 2-strike failures or `gemini-decision-2` thrashing checks, and falls back to `GuardViolationError` if `switchModel` is unavailable. |
 | **OpenChamber Subagent Routing** | `src/tools/delegate-task.ts` | Boundary-parses OpenChamber `routing.json` & `settings.json`, non-destructively merges `category`/`skills` into native `subagent`, and injects `<Category_Context>` + `SKILL.md` + `[SUBAGENT CONTRACT]`. |
 | **Directory README Injector** | `src/guards/directory-readme-injector.ts` | Injects local `README.md` context when submodules or files are read. |
 
