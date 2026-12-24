@@ -41,7 +41,7 @@ interface EscalationSessionState {
 
 const DEFAULT_BASE_MODEL: OpenChamberModelRef = {
   providerID: "google",
-  modelID: "gemini-4-hydrogen",
+  modelID: "gemini-helium",
   variant: "high",
 };
 
@@ -417,7 +417,7 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
     return {
       name: "return_to_executor",
       description:
-        "Hand execution back down to the fast execution model (e.g. google/gemini-4-hydrogen#high) after diagnosing an issue or repairing the plan.",
+        "Hand execution back down to the fast execution model (e.g. google/gemini-helium#high) after diagnosing an issue or repairing the plan.",
       options: { codemode: false },
       input: {
         type: "object",

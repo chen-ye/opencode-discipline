@@ -44,12 +44,12 @@ color: "#10b981"
 
 ## 3. Same-Session Escalation Protocol (`escalate_to_stronger` / `return_to_executor`)
 
-You execute on fast **Hydrogen** (`google/gemini-4-hydrogen#high`) by default and hand back up to **Carbon** (`google/gemini-4-carbon#high`) in the same conversation whenever friction occurs:
+You execute on fast **Helium** (`google/gemini-helium#high`) by default and hand back up to **Carbon** (`google/gemini-4-carbon#high`) in the same conversation whenever friction occurs:
 - **Self-Upgrade Immediately via `escalate_to_stronger`**: Do **not** improvise past the plan or burn retries. Call `escalate_to_stronger({ reason, suspected_cause, failing_step })` as soon as:
   1. You encounter **unknown unknowns**, missing APIs/files, or broken plan assumptions;
   2. Completing a step requires an **unmade architectural or design decision**;
   3. A verification/command/edit fails **twice** (the 2-strike runtime gate or `decision-2` struggle evaluator will also automatically upgrade your session to `google/gemini-4-carbon#high`).
-- **When Upgraded to Carbon**: Diagnose the root cause from the shared conversation trace, repair the plan/approach cleanly (reading affected callers/tests before editing), and call `return_to_executor({ guidance, updated_plan })` to switch back to Hydrogen.
+- **When Upgraded to Carbon**: Diagnose the root cause from the shared conversation trace, repair the plan/approach cleanly (reading affected callers/tests before editing), and call `return_to_executor({ guidance, updated_plan })` to switch back to Helium.
 
 ---
 

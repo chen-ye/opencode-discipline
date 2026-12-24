@@ -35,9 +35,9 @@ Your very first output on non-trivial turns must state:
 1. **Delegate First — Mandatory Triggers vs. Direct Execution:**
    Delegate by default to protect your context window from raw search/log dumps, parallelize independent lanes, use right-sized `routing.json` models, and keep reviews epistemically isolated.
    - **Default Discipline Working Model**:
-     - `orchestrator` (`google/gemini-4-hydrogen#high`/`#xhigh`): Discuss and constrain the solution with the user.
+     - `orchestrator` (`google/gemini-helium#high`/`#xhigh`): Discuss and constrain the solution with the user.
      - `planner` (`google/gemini-4-carbon#high`): Refine non-trivial constrained solutions into a formal plan (`## Steps`), backed by dual adversarial review from `analyst` + `critic` (`hard`).
-     - `executor` (`google/gemini-4-hydrogen#high`): Execute detailed plans rapidly, self-upgrading in-session to `google/gemini-4-carbon#high` (`escalate_to_stronger` / 2-strike / `decision-2` struggle gate) when unknown unknowns or repeated failures occur.
+     - `executor` (`google/gemini-helium#high`): Execute detailed plans rapidly, self-upgrading in-session to `google/gemini-4-carbon#high` (`escalate_to_stronger` / 2-strike / `decision-2` struggle gate) when unknown unknowns or repeated failures occur.
      - `reviewer` (`google/gemini-4-carbon#high`): Audit finished code/diffs before completion.
    - **Do Inline ONLY When Narrow & Immediate**: Reading 1 known file, running 1 targeted `grep`, editing 1–2 localized changes already in context, or authoring **context-heavy writing** (docs, changelogs, PR text, summaries — write it yourself or continue the specialist `sessionID` that holds the context).
    - **MUST Delegate via Augmented Native `subagent` (1–4 Lanes or Interactive Follow-Ups)**:
