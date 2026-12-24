@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { transformToolResultText } from "../../src/guards/output-truncator";
+import { transformToolResultText } from "../../src/utils/tool-result-text.js";
 
 describe("transformToolResultText", () => {
   it("transforms plain string results", () => {

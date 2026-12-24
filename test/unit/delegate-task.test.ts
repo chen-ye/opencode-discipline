@@ -393,9 +393,11 @@ describe("OpenChamber routing & augmented subagent module", () => {
     expect("category" in args).toBe(false);
     expect("skills" in args).toBe(false);
     expect(args.prompt).toContain("[SUBAGENT CONTRACT]");
-    expect(args.prompt).toContain("append_note");
+    expect(args.prompt).not.toContain("append_note");
+    expect(args.prompt).not.toContain("openchamber_knowledge");
+    expect(args.prompt).not.toContain("openchamber_memory");
     expect(args.prompt).not.toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
-    expect(args.prompt).not.toContain(".omo/notepads/learnings.md");
+    expect(args.prompt).not.toContain(".omo/notepads");
     expect(args.prompt).toContain('<Category_Context name="implement" label="Implement">');
     expect(args.prompt).toContain("[SKILL: frontend]\n# Frontend Skill");
 
@@ -420,7 +422,7 @@ describe("OpenChamber routing & augmented subagent module", () => {
     expect(resumeArgs.prompt).toBe("Check line 42 as well.");
 
     // prepareSubagentPrompt is idempotent even when called incrementally with new Category_Context / skills,
-    // supports arg-5 suppression, and keeps legacyNotepadDirective mutually exclusive
+    // and supports arg-5 suppression.
     const baseOnly = prepareSubagentPrompt("Task body", [], tmpDir);
     const secondIncremental = prepareSubagentPrompt(baseOnly.finalPrompt, ["frontend"], tmpDir, {
       id: "implement",
@@ -432,12 +434,6 @@ describe("OpenChamber routing & augmented subagent module", () => {
 
     const suppressed = prepareSubagentPrompt("Task body", [], tmpDir, undefined, false);
     expect(suppressed.finalPrompt).toBe("Task body");
-
-    const legacy = prepareSubagentPrompt("Task body", [], tmpDir, undefined, true, {
-      legacyNotepadDirective: true,
-    });
-    expect(legacy.finalPrompt).toContain("[SUBAGENT NOTEPAD DIRECTIVE]");
-    expect(legacy.finalPrompt).not.toContain("[SUBAGENT CONTRACT]");
   });
 
   it("resolves global and symlinked skills in OpenCode v2 precedence order and supports root .md skills", () => {

@@ -79,7 +79,7 @@ describe("Tool Guards E2E and Unit Integration", () => {
     expect(fs.readFileSync(filePath, "utf8")).toBe("new content after read");
   }, 30_000);
 
-  it("Test 3 (Black-Box E2E): Server restricts Planner agent from modifying non-markdown files", async () => {
+  it("Test 3 (Black-Box E2E): Planner is blocked from non-markdown writes even under global permission: { \"*\": \"allow\" } while allowing .md writes", async () => {
     const session = await harness.createSession({ title: "Planner Guard E2E", agent: "planner" });
     const sessionID = session.id;
 
@@ -87,15 +87,33 @@ describe("Tool Guards E2E and Unit Integration", () => {
       path: "src/critical.ts",
       content: "console.log('injected');",
     });
+    harness.mockProvider.enqueueToolCall("write", {
+      path: "docs/plan.md",
+      content: "# Migration Plan",
+    });
     harness.mockProvider.enqueueText("Done");
 
-    await harness.promptSession(sessionID, "Write code", { agent: "planner" });
+    await harness.promptSession(sessionID, "Write code and plan", { agent: "planner" });
     await fetch(`${harness.url}/api/experimental/session/${sessionID}/wait`, {
       method: "POST",
       headers: { Authorization: harness.authHeader },
     });
 
-    // Verify file was never created on disk
+    const messages = await harness.getSessionMessages(sessionID);
+    const toolCalls = messages
+      .filter((m: any) => m.type === "assistant" && Array.isArray(m.content))
+      .flatMap((m: any) => m.content)
+      .filter((c: any) => c.type === "tool");
+
+    const tsWrite = toolCalls.find((c: any) => c.state?.input?.path === "src/critical.ts");
+    expect(tsWrite).toBeDefined();
+    expect(tsWrite.state?.status).toBe("error");
+    expect(JSON.stringify(tsWrite.state)).toContain("Planner can only modify Markdown files");
+
+    // Verify non-markdown file was never created while markdown plan file was allowed
     expect(fs.existsSync(path.join(harness.workspaceDir, "src", "critical.ts"))).toBe(false);
+    expect(fs.readFileSync(path.join(harness.workspaceDir, "docs", "plan.md"), "utf8")).toBe(
+      "# Migration Plan"
+    );
   }, 30_000);
 });

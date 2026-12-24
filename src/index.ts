@@ -1,5 +1,6 @@
 import { define } from "@opencode-ai/plugin/v2/promise";
 import type { PluginContext } from "@opencode-ai/plugin/v2/promise";
+import { GuardViolationError } from "./types.js";
 import type {
   OpenCodeV2Context,
   OpenCodeToolHookEvent,
@@ -8,15 +9,10 @@ import type {
   OpenChamberModelRef,
 } from "./types.js";
 import { createWriteExistingFileGuard } from "./guards/write-guard.js";
-import { createNotepadWriteGuard } from "./guards/notepad-write-guard.js";
-import { transformToolResultText } from "./guards/output-truncator.js";
-import { createPlannerGuard } from "./guards/planner-guard.js";
-import { createToolUsageGuard } from "./guards/tool-usage-guard.js";
+import type { FileReadSnapshot } from "./guards/write-guard.js";
+import { transformToolResultText } from "./utils/tool-result-text.js";
 import { createBashGuard } from "./guards/bash-guard.js";
 import { createCodeModeGuard } from "./guards/codemode-guard.js";
-import { createJsonErrorRecovery } from "./guards/json-error-recovery.js";
-import { createIntentGate } from "./transforms/intent-gate.js";
-import { createCompactionPreserver } from "./transforms/compaction.js";
 import {
   updateSubagentDescriptionCategories,
   augmentSubagentInputSchema,
@@ -24,9 +20,7 @@ import {
   enrichSubagentArgs,
   parseModelRef,
 } from "./tools/delegate-task.js";
-import { createDirectoryReadmeInjector } from "./guards/directory-readme-injector.js";
 import { createEscalationGuard } from "./guards/escalation-guard.js";
-import { createNotepadTools } from "./tools/notepad-tools.js";
 import { loadBuiltinAgents } from "./agents/loader.js";
 
 export const INTERACTIVE_PROMPT_WARNING =
@@ -59,29 +53,19 @@ export type {
   CategoryModelMap,
   PluginConfig,
   WriteGuardOptions,
-  NotepadGuardOptions,
-  OutputTruncatorOptions,
-  PlannerRestrictionOptions,
   CodeModeGuardOptions,
-  IntentGateOptions,
-  SessionCompactingEvent,
   OpenCodeV2ToolDefinition,
 } from "./types.js";
 
 export { createWriteExistingFileGuard } from "./guards/write-guard.js";
-export { createNotepadWriteGuard, isNotepadFilePath } from "./guards/notepad-write-guard.js";
-export { transformToolResultText } from "./guards/output-truncator.js";
-export { createPlannerGuard } from "./guards/planner-guard.js";
+export type { FileReadSnapshot } from "./guards/write-guard.js";
+export { transformToolResultText } from "./utils/tool-result-text.js";
 export { createBashGuard, transformCommand, evaluateCommandSegment, splitCommandSegments, tokenizeCommand } from "./guards/bash-guard.js";
 export { createCodeModeGuard, inspectCodeModeFetch, tokenizeJsCode } from "./guards/codemode-guard.js";
 export { createEscalationGuard, validateDecisionEndpoint } from "./guards/escalation-guard.js";
 export type { EscalationGuardOptions } from "./guards/escalation-guard.js";
-export { createIntentGate } from "./transforms/intent-gate.js";
-export { createCompactionPreserver, COMPACTION_DIRECTIVE } from "./transforms/compaction.js";
 export {
   SUBAGENT_CONTRACT_DIRECTIVE,
-  SUBAGENT_CONTRACT_NO_NOTEPAD_DIRECTIVE,
-  SUBAGENT_NOTEPAD_DIRECTIVE,
   BUILTIN_ROUTING_CATEGORIES,
   AGENT_DEFAULT_ROUTING_CATEGORY,
   isAutoModelRef,
@@ -105,24 +89,10 @@ export type {
   PrepareSubagentPromptOptions,
   EnrichSubagentOptions,
 } from "./tools/delegate-task.js";
-export {
-  NOTE_CATEGORIES,
-  ACTIVE_NOTES_HEADER,
-  createNotepadTools,
-  resolveCanonicalProjectRoot,
-  resolveNotepadProjectDir,
-} from "./tools/notepad-tools.js";
-export type {
-  NoteCategory,
-  ReadNoteCategory,
-  NotepadToolsOptions,
-  ParsedNoteEntry,
-} from "./tools/notepad-tools.js";
 export { loadBuiltinAgents, parseAgentMarkdown } from "./agents/loader.js";
 export type { AgentDefinition, AgentPermissionRule } from "./agents/loader.js";
 export {
   REPORTING_INTEGRITY_SECTION,
-  ASYNC_TERMINATION_RULE,
   SUBAGENT_BOUNDARY_RULES,
   SHARED_PROMPT_SECTIONS,
   renderPromptSections,
@@ -132,6 +102,17 @@ function toHostModelRef(ref: OpenChamberModelRef): { providerID: string; id: str
   return ref.variant
     ? { providerID: ref.providerID, id: ref.modelID, variant: ref.variant }
     : { providerID: ref.providerID, id: ref.modelID };
+}
+
+function isSquadWorkerMetadata(info: unknown): boolean {
+  if (!info || typeof info !== "object") return false;
+  const rec = info as { metadata?: unknown; data?: { metadata?: unknown } };
+  const metadata = rec.metadata ?? rec.data?.metadata;
+  if (!metadata || typeof metadata !== "object") return false;
+  const openchamber = (metadata as Record<string, unknown>).openchamber;
+  if (!openchamber || typeof openchamber !== "object") return false;
+  const link = openchamber as Record<string, unknown>;
+  return link.kind === "workflow-agent" && typeof link.poolId === "string" && link.poolId.length > 0;
 }
 
 function findSubagentToolEntry(tools: unknown): { description?: string } | undefined {
@@ -165,9 +146,9 @@ function pruneCatalogTools(tools: unknown, hiddenTools: ReadonlySet<string>): vo
 }
 
 export async function setup(ctx: OpenCodeV2Context | PluginContext, config: PluginConfig = {}) {
-  const globalSymbols = globalThis as unknown as Record<symbol, Set<string> | undefined>;
-  const readSetKey = Symbol.for("opencode-discipline.readSet");
-  const readSet = globalSymbols[readSetKey] ?? (globalSymbols[readSetKey] = new Set<string>());
+  const globalSymbols = globalThis as unknown as Record<symbol, Map<string, FileReadSnapshot> | undefined>;
+  const readStatsKey = Symbol.for("opencode-discipline.readStats");
+  const readStats = globalSymbols[readStatsKey] ?? (globalSymbols[readStatsKey] = new Map<string, FileReadSnapshot>());
 
   const v2Ctx = ctx as OpenCodeV2Context;
   const workspaceRoot =
@@ -181,24 +162,12 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
     ...config.categoryModels,
   };
 
-  const writeGuard = createWriteExistingFileGuard(readSet, {
+  const writeGuard = createWriteExistingFileGuard(readStats, {
     enabled: config.writeGuardEnabled,
     workspaceRoot,
   });
-  const notepadGuard = createNotepadWriteGuard({ enabled: config.notepadGuardEnabled });
-  const plannerGuard = createPlannerGuard({ enabled: config.plannerRestriction });
-  const intentGate = createIntentGate({ enabled: config.intentGateEnabled });
-  const compactionPreserver = createCompactionPreserver();
-  const toolUsageGuard = createToolUsageGuard();
   const bashGuard = createBashGuard({ enabled: config.bashGuardEnabled ?? true });
   const codeModeGuard = createCodeModeGuard({ enabled: config.codeModeGuardEnabled ?? true });
-  const jsonErrorRecovery = createJsonErrorRecovery();
-  const directoryReadmeInjector = createDirectoryReadmeInjector({ workspaceRoot });
-  const notepadTools = createNotepadTools({
-    workspaceRoot,
-    openchamberDataDir: config.openchamberDataDir,
-    enabled: config.notepadToolsEnabled,
-  });
   const initialRoutingConfig = loadOpenChamberRoutingConfig(config.openchamberDataDir);
   const routingImplementModel =
     initialRoutingConfig.categories.find((c) => c.id === "implement")?.model ??
@@ -209,12 +178,17 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
     initialRoutingConfig.fallback ??
     undefined;
 
+  const sessionGet = typeof v2Ctx.session?.get === "function" ? v2Ctx.session.get.bind(v2Ctx.session) : undefined;
+
   const escalationGuard = createEscalationGuard({
     enabled: config.escalationGuardEnabled,
     baseModel: parseModelRef(config.escalationBaseModel) ?? routingImplementModel,
     strongerModel: parseModelRef(config.escalationStrongerModel) ?? routingHardModel,
     decisionStruggleEnabled: config.decisionStruggleEnabled,
     decisionEndpoint: config.decisionEndpoint,
+    isSquadWorker: sessionGet
+      ? async (sessionID) => isSquadWorkerMetadata(await sessionGet({ sessionID }))
+      : undefined,
     switchModel:
       typeof v2Ctx.session?.switchModel === "function"
         ? (input) =>
@@ -223,26 +197,20 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
               model: toHostModelRef(input.model),
             })
         : undefined,
-    getSessionModel:
-      typeof v2Ctx.session?.get === "function"
-        ? async (sessionID) => {
-            const info = (await v2Ctx.session!.get!({ sessionID })) as
-              | { model?: unknown; data?: { model?: unknown } }
-              | undefined;
-            return parseModelRef(info?.model ?? info?.data?.model) ?? undefined;
-          }
-        : undefined,
+    getSessionModel: sessionGet
+      ? async (sessionID) => {
+          const info = (await sessionGet({ sessionID })) as
+            | { model?: unknown; data?: { model?: unknown } }
+            | undefined;
+          return parseModelRef(info?.model ?? info?.data?.model) ?? undefined;
+        }
+      : undefined,
   });
 
   if (v2Ctx.tool && typeof v2Ctx.tool.transform === "function") {
     await v2Ctx.tool.transform((editor) => {
       if (config.escalationGuardEnabled !== false && typeof editor.add === "function") {
         for (const tool of escalationGuard.tools) {
-          editor.add(tool);
-        }
-      }
-      if (typeof editor.add === "function") {
-        for (const tool of notepadTools.tools) {
           editor.add(tool);
         }
       }
@@ -261,19 +229,7 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
 
   if (v2Ctx.session && typeof v2Ctx.session.hook === "function") {
     try {
-      await v2Ctx.session.hook("prompt", async (event) => {
-        const promptObj = event.prompt as { text?: string } | undefined;
-        if (promptObj && typeof promptObj.text === "string") {
-          promptObj.text = intentGate.messagesTransform(promptObj.text) as string;
-        }
-      });
-    } catch {}
-
-    try {
       await v2Ctx.session.hook("context", async (event) => {
-        if (Array.isArray(event.messages)) {
-          event.messages = intentGate.messagesTransform(event.messages) as unknown[];
-        }
         const tools = event.tools as unknown;
         if (tools && typeof tools === "object") {
           const routingConfig = loadOpenChamberRoutingConfig(config.openchamberDataDir);
@@ -284,24 +240,21 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
 
           const eventAgent = typeof event.agent === "string" ? event.agent : undefined;
           const eventSessionID = typeof event.sessionID === "string" ? event.sessionID : undefined;
+          const knownSquadWorker =
+            eventSessionID && sessionGet
+              ? await escalationGuard.resolveSquadWorker(eventSessionID)
+              : undefined;
           const hiddenTools = escalationGuard.getHiddenToolNames({
             agent: eventAgent,
             sessionID: eventSessionID,
+            isSquadWorker: knownSquadWorker,
           });
           pruneCatalogTools(tools, hiddenTools);
         }
       });
-    } catch {}
-
-    try {
-      await v2Ctx.session.hook("compaction", async (event) => {
-        const noteSummary = await notepadTools.getCompactionSummary();
-        compactionPreserver.onCompacting(
-          event as { sessionID: string; system?: string | Array<{ type: string; text?: string }> },
-          noteSummary
-        );
-      });
-    } catch {}
+    } catch {
+      // Hosts without a session context hook skip live tool-catalog pruning.
+    }
   }
 
   if (v2Ctx.tool && typeof v2Ctx.tool.hook === "function") {
@@ -314,7 +267,6 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
           workspaceRoot,
           categoryModels,
           openchamberDataDir: config.openchamberDataDir,
-          notepadToolsEnabled: config.notepadToolsEnabled,
         });
         if (
           typeof args.sessionID === "string" &&
@@ -322,9 +274,9 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
           (typeof args.agent !== "string" || !args.agent.trim())
         ) {
           let resolvedAgent: string | undefined;
-          if (typeof v2Ctx.session?.get === "function") {
+          if (sessionGet) {
             try {
-              const info = (await v2Ctx.session.get({ sessionID: args.sessionID.trim() })) as
+              const info = (await sessionGet({ sessionID: args.sessionID.trim() })) as
                 | { agent?: unknown; data?: { agent?: unknown } }
                 | undefined;
               const raw = info?.agent ?? info?.data?.agent;
@@ -339,6 +291,19 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
         }
       }
 
+      // ConfigAgentPlugin appends opencode.json permissions after user plugin transforms,
+      // so enforce Planner's Markdown-only rule here as defense-in-depth.
+      if (
+        (toolLower === "write" || toolLower === "edit") &&
+        typeof event.agent === "string" &&
+        event.agent.trim().toLowerCase() === "planner"
+      ) {
+        const targetPath = args.filePath ?? args.path ?? args.file_path;
+        if (typeof targetPath === "string" && !/\.(md|markdown)$/i.test(targetPath.trim())) {
+          throw new GuardViolationError(`Planner can only modify Markdown files (.md, .markdown): ${targetPath}`);
+        }
+      }
+
       const merged = {
         tool: event.tool,
         sessionID: event.sessionID,
@@ -346,19 +311,13 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
         agent: event.agent,
         args,
       };
-      notepadGuard.beforeToolExecute(merged);
       writeGuard.beforeToolExecute(merged);
-      plannerGuard.beforeToolExecute(merged);
       bashGuard.beforeToolExecute(merged);
       codeModeGuard.beforeToolExecute(merged);
       escalationGuard.beforeToolExecute(merged);
       if (typeof args.command === "string") {
         if (event.input) event.input.command = args.command;
         if (event.args) event.args.command = args.command;
-      }
-      const warning = toolUsageGuard.beforeToolExecute(merged);
-      if (warning && event) {
-        event.warning = warning.warning;
       }
 
       if (toolLower === "subagent") {
@@ -399,14 +358,6 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
         ).result;
       }
 
-      const isEscalatedExecutor =
-        typeof target.sessionID === "string" &&
-        escalationGuard.getSessionState(target.sessionID)?.phase === "escalated";
-      if (!isEscalatedExecutor) {
-        toolUsageGuard.afterToolExecute(target);
-      }
-      jsonErrorRecovery.afterToolExecute(target);
-      await directoryReadmeInjector.afterToolExecute(target, workspaceRoot);
       await escalationGuard.afterToolExecute(target);
 
       if (typeof event.result === "string" && typeof target.result === "string") {
@@ -437,16 +388,6 @@ export async function setup(ctx: OpenCodeV2Context | PluginContext, config: Plug
           const nextPermissions = [...((draft.permissions as unknown[]) || [])];
           if (agent.permissions && agent.permissions.length > 0) {
             nextPermissions.push(...agent.permissions);
-          }
-          if (config.notepadToolsEnabled !== false) {
-            const hasExplicitRule = (toolName: string) =>
-              (agent.permissions ?? []).some((rule) => rule.action === toolName && rule.resource === "*");
-            if (!hasExplicitRule("append_note")) {
-              nextPermissions.push({ action: "append_note", resource: "*", effect: "allow" });
-            }
-            if (!hasExplicitRule("read_notes")) {
-              nextPermissions.push({ action: "read_notes", resource: "*", effect: "allow" });
-            }
           }
           if (nextPermissions.length > 0) {
             draft.permissions = nextPermissions;

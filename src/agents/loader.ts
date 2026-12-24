@@ -56,9 +56,9 @@ export function sanitizeFrontmatter(content: string): string {
 export function parseAgentMarkdown(content: string, id: string): AgentDefinition {
   let parsed: matter.GrayMatterFile<string>;
   try {
-    parsed = matter(content);
+    parsed = matter(content, {});
   } catch {
-    parsed = matter(sanitizeFrontmatter(content));
+    parsed = matter(sanitizeFrontmatter(content), {});
   }
 
   const data = (parsed.data || {}) as Record<string, unknown>;

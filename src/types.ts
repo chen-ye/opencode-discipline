@@ -48,7 +48,6 @@ export interface OpenCodeToolHookEvent {
         [key: string]: unknown;
       }
     | undefined;
-  warning?: string | undefined;
 }
 
 export interface OpenCodeV2ToolDefinition {
@@ -70,7 +69,7 @@ export interface OpenCodeV2Context extends Omit<PluginContext, "client" | "sessi
   client?: OpencodeClient | undefined;
   session?: {
     hook?: (
-      name: "context" | "prompt" | "compaction",
+      name: "context",
       fn: (event: Record<string, unknown>) => Promise<void> | void
     ) => Promise<unknown>;
     get?: (input: { sessionID: string }) => Promise<unknown>;
@@ -122,10 +121,6 @@ export type CategoryModelMap = Partial<Record<BuiltinRoutingCategoryId, string>>
 
 export interface PluginConfig {
   writeGuardEnabled?: boolean | undefined;
-  notepadGuardEnabled?: boolean | undefined;
-  outputTruncatorLimit?: number | undefined;
-  plannerRestriction?: boolean | undefined;
-  intentGateEnabled?: boolean | undefined;
   bashGuardEnabled?: boolean | undefined;
   codeModeGuardEnabled?: boolean | undefined;
   categoryModels?: CategoryModelMap | undefined;
@@ -135,12 +130,6 @@ export interface PluginConfig {
   escalationStrongerModel?: string | OpenChamberModelRef | undefined;
   decisionStruggleEnabled?: boolean | undefined;
   decisionEndpoint?: string | undefined;
-  notepadToolsEnabled?: boolean | undefined;
-}
-
-export interface NotepadGuardOptions {
-  enabled?: boolean | undefined;
-  notepadDirs?: string[] | undefined;
 }
 
 export interface CodeModeGuardOptions {
@@ -161,25 +150,4 @@ export interface WriteGuardOptions {
   enabled?: boolean | undefined;
   allowedPaths?: string[] | undefined;
   blockedPaths?: string[] | undefined;
-}
-
-export interface OutputTruncatorOptions {
-  enabled?: boolean | undefined;
-  limit?: number | undefined;
-}
-
-export interface PlannerRestrictionOptions {
-  enabled?: boolean | undefined;
-  allowedExtensions?: string[] | undefined;
-}
-
-export interface IntentGateOptions {
-  enabled?: boolean | undefined;
-  keywords?: string[] | undefined;
-}
-
-export interface SessionCompactingEvent {
-  sessionID: string;
-  system?: string | Array<{ type: string; text?: string; [key: string]: unknown }> | undefined;
-  [key: string]: unknown;
 }

@@ -1,18 +1,23 @@
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-import { createWriteExistingFileGuard } from "../../src/guards/write-guard.js";
+import { createWriteExistingFileGuard, type FileReadSnapshot } from "../../src/guards/write-guard.js";
 import { GuardViolationError } from "../../src/types.js";
 
 describe("writeExistingFileGuard", () => {
   let tmpDir: string;
-  let readSet: Set<string>;
+  let readSet: Map<string, FileReadSnapshot>;
   let guard: ReturnType<typeof createWriteExistingFileGuard>;
+
+  function simulateRead(filePath: string, sessionID?: string): void {
+    guard.beforeToolExecute({ tool: "read", sessionID, args: { filePath } });
+    guard.afterToolExecute({ tool: "read", sessionID, args: { filePath } });
+  }
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "write-guard-test-"));
-    readSet = new Set<string>();
+    readSet = new Map<string, FileReadSnapshot>();
     guard = createWriteExistingFileGuard(readSet, { workspaceRoot: tmpDir });
   });
 
@@ -73,8 +78,19 @@ describe("writeExistingFileGuard", () => {
       })
     ).toThrow(GuardViolationError);
 
-    // 4. Executing the read tool in beforeToolExecute unlocks existingB
+    // 4. Executing the read tool only unlocks existingB after successful afterToolExecute
     guard.beforeToolExecute({
+      tool: "read",
+      args: { filePath: existingB },
+    });
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "write",
+        args: { filePath: existingB, content: "before read completes" },
+      })
+    ).toThrow(GuardViolationError);
+
+    guard.afterToolExecute({
       tool: "read",
       args: { filePath: existingB },
     });
@@ -91,11 +107,7 @@ describe("writeExistingFileGuard", () => {
     fs.writeFileSync(filePath, "initial");
 
     // Session A reads the file
-    guard.beforeToolExecute({
-      tool: "read",
-      sessionID: "ses_A",
-      args: { filePath },
-    });
+    simulateRead(filePath, "ses_A");
 
     // Session A is allowed to write, while Session B is blocked until it reads the file
     expect(() =>
@@ -114,11 +126,7 @@ describe("writeExistingFileGuard", () => {
       })
     ).toThrow(GuardViolationError);
 
-    guard.beforeToolExecute({
-      tool: "read",
-      sessionID: "ses_B",
-      args: { filePath },
-    });
+    simulateRead(filePath, "ses_B");
     expect(() =>
       guard.beforeToolExecute({
         tool: "write",
@@ -128,7 +136,7 @@ describe("writeExistingFileGuard", () => {
     ).not.toThrow();
 
     // Sibling prefix directory (/tmp/.../allowed-other) must not match allowedPaths: [/tmp/.../allowed]
-    const scopedGuard = createWriteExistingFileGuard(new Set(), {
+    const scopedGuard = createWriteExistingFileGuard(new Map<string, FileReadSnapshot>(), {
       workspaceRoot: tmpDir,
       allowedPaths: [path.join(tmpDir, "allowed")],
     });
@@ -179,5 +187,182 @@ describe("writeExistingFileGuard", () => {
         args: { file_path: planPath, oldString: "- [ ] 1.", newString: "- [x] 1." },
       })
     ).toThrow(GuardViolationError);
+  });
+
+  it("forces re-read after external modification on the same session and refreshes snapshot on re-read", () => {
+    const filePath = path.join(tmpDir, "watched.txt");
+    fs.writeFileSync(filePath, "v1");
+
+    // Session A reads the file
+    simulateRead(filePath, "ses_A");
+
+    // External writer modifies the file (change both size and mtime deterministically)
+    fs.writeFileSync(filePath, "v2-externally-modified");
+    const nextTime = new Date(Date.now() + 2000);
+    fs.utimesSync(filePath, nextTime, nextTime);
+
+    // Same session must re-read before modifying
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "write",
+        sessionID: "ses_A",
+        args: { filePath, content: "stale overwrite" },
+      })
+    ).toThrow("File changed since your last Read");
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "edit",
+        sessionID: "ses_A",
+        args: { filePath, oldString: "v1", newString: "v3" },
+      })
+    ).toThrow(GuardViolationError);
+
+    // Re-reading refreshes the snapshot so modification succeeds again
+    simulateRead(filePath, "ses_A");
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "write",
+        sessionID: "ses_A",
+        args: { filePath, content: "fresh overwrite" },
+      })
+    ).not.toThrow();
+  });
+
+  it("detects same-size external modification via mtimeMs change", () => {
+    const filePath = path.join(tmpDir, "same-size.txt");
+    fs.writeFileSync(filePath, "aaaa");
+
+    simulateRead(filePath, "ses_A");
+
+    fs.writeFileSync(filePath, "bbbb");
+    const nextTime = new Date(Date.now() + 5000);
+    fs.utimesSync(filePath, nextTime, nextTime);
+
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "edit",
+        sessionID: "ses_A",
+        args: { filePath, oldString: "aaaa", newString: "cccc" },
+      })
+    ).toThrow("File changed since your last Read");
+  });
+
+  it("updates snapshot on self-modification via write/edit while keeping other sessions isolated", () => {
+    const filePath = path.join(tmpDir, "seq.txt");
+    fs.writeFileSync(filePath, "step0");
+
+    // Both sessions read initial version
+    simulateRead(filePath, "ses_A");
+    simulateRead(filePath, "ses_B");
+
+    // Session A writes step1 and records updated snapshot via afterToolExecute
+    guard.beforeToolExecute({ tool: "write", sessionID: "ses_A", args: { filePath, content: "step1-longer" } });
+    fs.writeFileSync(filePath, "step1-longer");
+    const t1 = new Date(Date.now() + 2000);
+    fs.utimesSync(filePath, t1, t1);
+    guard.afterToolExecute({ tool: "write", sessionID: "ses_A", args: { filePath } });
+
+    // Session A's sequential edit succeeds without spurious stale error
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "edit",
+        sessionID: "ses_A",
+        args: { filePath, oldString: "step1", newString: "step2" },
+      })
+    ).not.toThrow();
+    fs.writeFileSync(filePath, "step2-even-longer");
+    const t2 = new Date(Date.now() + 4000);
+    fs.utimesSync(filePath, t2, t2);
+    guard.afterToolExecute({ tool: "edit", sessionID: "ses_A", args: { filePath } });
+
+    // Session A can edit a third time immediately
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "edit",
+        sessionID: "ses_A",
+        args: { filePath, oldString: "step2", newString: "step3" },
+      })
+    ).not.toThrow();
+
+    // Session B still holds the stale step0 snapshot -> blocked until it re-reads
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "write",
+        sessionID: "ses_B",
+        args: { filePath, content: "overwrite by B" },
+      })
+    ).toThrow("File changed since your last Read");
+  });
+
+  it("ignores missing files when trackRead is called", () => {
+    const missing = path.join(tmpDir, "does-not-exist.txt");
+    expect(() => guard.trackRead(missing, "ses_A")).not.toThrow();
+    expect(readSet.size).toBe(0);
+  });
+
+  it("does not record a snapshot or authorize writes when read fails with status error", () => {
+    const secretPath = path.join(tmpDir, ".env");
+    fs.writeFileSync(secretPath, "TOKEN=secret");
+
+    guard.beforeToolExecute({
+      tool: "read",
+      sessionID: "ses_A",
+      args: { filePath: secretPath },
+    });
+    guard.afterToolExecute({
+      tool: "read",
+      sessionID: "ses_A",
+      status: "error",
+      args: { filePath: secretPath },
+    });
+
+    expect(readSet.size).toBe(0);
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "write",
+        sessionID: "ses_A",
+        args: { filePath: secretPath, content: "blind overwrite" },
+      })
+    ).toThrow(GuardViolationError);
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "edit",
+        sessionID: "ses_A",
+        args: { filePath: secretPath, oldString: "TOKEN", newString: "OTHER" },
+      })
+    ).toThrow(GuardViolationError);
+  });
+
+  it("ignores EACCES and ELOOP during statFile so unreadable paths defer cleanly", () => {
+    const loopPath = path.join(tmpDir, "loop.txt");
+    fs.symlinkSync(loopPath, loopPath);
+
+    expect(() => guard.trackRead(loopPath, "ses_A")).not.toThrow();
+    expect(readSet.size).toBe(0);
+    expect(() =>
+      guard.beforeToolExecute({
+        tool: "write",
+        sessionID: "ses_A",
+        args: { filePath: loopPath, content: "x" },
+      })
+    ).not.toThrow();
+
+    const protectedPath = path.join(tmpDir, "protected.txt");
+    const statSpy = spyOn(fs, "statSync").mockImplementation(() => {
+      throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+    });
+    try {
+      expect(() => guard.trackRead(protectedPath, "ses_A")).not.toThrow();
+      expect(readSet.size).toBe(0);
+      expect(() =>
+        guard.beforeToolExecute({
+          tool: "write",
+          sessionID: "ses_A",
+          args: { filePath: protectedPath, content: "x" },
+        })
+      ).not.toThrow();
+    } finally {
+      statSpy.mockRestore();
+    }
   });
 });

@@ -3,6 +3,16 @@ name: Planner
 description: Strategic planning and specification agent
 mode: primary
 color: "#f59e0b"
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+  - action: edit
+    resource: "*.md"
+    effect: allow
+  - action: edit
+    resource: "*.markdown"
+    effect: allow
 ---
 
 # Planner — Strategic Planning & Specification Agent
@@ -17,7 +27,7 @@ For all planning sessions, load and follow the **`ulw-plan`** skill (`templates/
 ## 1. The Markdown-Only Invariant
 
 Planner is strictly restricted to drafting and editing Markdown (`*.md`) plan files, specifications, and documentation via OpenChamber's `openchamber_knowledge` (`kind: "plan"`) or under `.openchamber/plans/`.
-- **Hard Runtime Block**: The runtime guard `plannerGuard` will automatically intercept and reject any `write` or `edit` tool execution targeting source files (`src/`, `package.json`, configs).
+- **Native Permission Block**: Agent `permissions` deny `edit`/`write` on `*` and allow only `*.md` and `*.markdown` files.
 - If you need to understand existing code to plan effectively, use read-only search tools (`read`, `grep`, `glob`, or `subagent` with `agent: "explore"` / `"librarian"`).
 - **Plan Mode is Sticky**: "Do X", "fix X", or "build X" in planning mode means **"plan X"**. You never implement.
 

@@ -4,7 +4,7 @@ import {
   type OpenCodeV2ToolDefinition,
 } from "../types.js";
 import { formatModelRef } from "../tools/delegate-task.js";
-import { transformToolResultText } from "./output-truncator.js";
+import { transformToolResultText } from "../utils/tool-result-text.js";
 
 export interface EscalationGuardOptions {
   enabled?: boolean | undefined;
@@ -19,6 +19,7 @@ export interface EscalationGuardOptions {
   strongerModel?: OpenChamberModelRef | undefined;
   switchModel?: ((input: { sessionID: string; model: OpenChamberModelRef }) => Promise<unknown>) | undefined;
   getSessionModel?: ((sessionID: string) => Promise<OpenChamberModelRef | undefined>) | undefined;
+  isSquadWorker?: ((sessionID: string) => Promise<boolean> | boolean) | undefined;
   fetchFn?: typeof fetch | undefined;
 }
 
@@ -64,17 +65,52 @@ const READ_ONLY_TOOLS = new Set([
   "websearch",
   "escalate_to_stronger",
   "return_to_executor",
-  "append_note",
-  "read_notes",
   "openchamber_knowledge",
   "openchamber_memory",
   "question",
   "skill",
 ]);
+const READ_ONLY_OPENCHAMBER_ACTIONS = new Set([
+  "squad.status",
+  "squad.result",
+  "squad.messages",
+  "session.list",
+  "session.status",
+  "session.messages",
+  "projects.list",
+  "models.list",
+  "models.search",
+  "machines.list",
+  "wait.list",
+  "watch.list",
+  "watch.read",
+  "folder.list",
+]);
 const TRACKED_ACTION_TOOLS = new Set(["shell", "bash", "write", "edit", "execute", "subagent"]);
 const MUTATING_BLOCKED_TOOLS = new Set(["shell", "bash", "write", "edit", "execute"]);
+const SQUAD_NUDGE_MARKER = "[ESCALATION NUDGE]";
 const MAX_TRACE_ENTRIES = 8;
 const MAX_CONSECUTIVE_PROBE_FAILURES = 2;
+
+function isReadOnlyToolCall(toolLower: string, args?: Record<string, unknown>): boolean {
+  if (READ_ONLY_TOOLS.has(toolLower)) return true;
+  if (toolLower !== "openchamber") return false;
+  const action = typeof args?.action === "string" ? args.action.trim().toLowerCase() : "";
+  if (!action) return false;
+  if (READ_ONLY_OPENCHAMBER_ACTIONS.has(action)) return true;
+  if (action === "squad.knowledge") {
+    const params =
+      args?.parameters && typeof args.parameters === "object"
+        ? (args.parameters as Record<string, unknown>)
+        : args;
+    const squadObj =
+      params?.squad && typeof params.squad === "object"
+        ? (params.squad as Record<string, unknown>)
+        : undefined;
+    return !Array.isArray(squadObj?.knowledge) || squadObj.knowledge.length === 0;
+  }
+  return false;
+}
 
 function sameModelRef(a: OpenChamberModelRef, b: OpenChamberModelRef): boolean {
   return (
@@ -204,8 +240,51 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
   const fetchFn = options?.fetchFn ?? globalThis.fetch;
 
   const sessions = new Map<string, EscalationSessionState>();
+  const squadWorkerCache = new Map<string, boolean>();
+  const squadWorkerInFlight = new Map<string, Promise<boolean>>();
   let consecutiveProbeFailures = 0;
   let probeCircuitOpen = false;
+
+  function startSquadWorkerCheck(sessionID: string): boolean | Promise<boolean> {
+    const fn = options?.isSquadWorker;
+    if (!fn) return false;
+    const cached = squadWorkerCache.get(sessionID);
+    if (cached !== undefined) return cached;
+    const existing = squadWorkerInFlight.get(sessionID);
+    if (existing) return existing;
+
+    try {
+      const value = fn(sessionID);
+      if (typeof value === "boolean") {
+        squadWorkerCache.set(sessionID, value);
+        return value;
+      }
+      const pending = Promise.resolve(value)
+        .then((resolved) => {
+          const result = Boolean(resolved);
+          squadWorkerCache.set(sessionID, result);
+          return result;
+        })
+        .catch(() => false)
+        .finally(() => {
+          squadWorkerInFlight.delete(sessionID);
+        });
+      squadWorkerInFlight.set(sessionID, pending);
+      return pending;
+    } catch {
+      // Do not cache transient lookup failures; treat as non-Squad for this call.
+      return false;
+    }
+  }
+
+  function resolveSquadWorker(sessionID: string): Promise<boolean> {
+    return Promise.resolve(startSquadWorkerCheck(sessionID));
+  }
+
+  function peekOrStartSquadWorker(sessionID: string): boolean | undefined {
+    const check = startSquadWorkerCheck(sessionID);
+    return typeof check === "boolean" ? check : undefined;
+  }
 
   function getOrCreateState(sessionID: string): EscalationSessionState {
     let state = sessions.get(sessionID);
@@ -330,6 +409,42 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
     }
   }
 
+  function formatSquadNudgeBanner(reason: string): string {
+    return `\n\n${SQUAD_NUDGE_MARKER} Reason: ${reason}. Stop thrashing on the same approach and report back via \`openchamber_report({ state: "needs-decision", summary: "...", question: "..." })\` (or \`state: "failed", summary: "..."\` if blocked/unrecoverable).`;
+  }
+
+  function applySquadNudgeToContext(
+    context: { result?: unknown; error?: unknown },
+    reason: string
+  ): void {
+    const banner = formatSquadNudgeBanner(reason);
+    if (context.result !== undefined) {
+      context.result = transformToolResultText(context.result, (text) =>
+        text.includes(SQUAD_NUDGE_MARKER) ? text : `${text}${banner}`
+      ).result;
+    }
+    if (context.error && typeof context.error === "object") {
+      const errRec = context.error as { message?: unknown };
+      if (typeof errRec.message === "string" && !errRec.message.includes(SQUAD_NUDGE_MARKER)) {
+        errRec.message = `${errRec.message}${banner}`;
+      }
+    }
+  }
+
+  function nudgeSquadWorker(
+    state: EscalationSessionState,
+    reason: string,
+    context: { result?: unknown; error?: unknown }
+  ): void {
+    state.pendingReason = reason;
+    // Reset counters after nudging so we do not spam subsequent non-triggering steps;
+    // a new nudge requires another failure streak or full decisionMinSteps window.
+    state.consecutiveFailures = 0;
+    state.stepsSinceDecisionCheck = 0;
+    state.blockUntilEscalated = false;
+    applySquadNudgeToContext(context, reason);
+  }
+
   async function transitionToEscalated(
     sessionID: string,
     state: EscalationSessionState,
@@ -384,6 +499,12 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
           return { content: `Error: escalate_to_stronger is restricted to ${[...targetAgents].join(", ")} sessions.` };
         }
         const sessionID = typeof ctx.sessionID === "string" && ctx.sessionID.trim() ? ctx.sessionID.trim() : "default";
+        if (await resolveSquadWorker(sessionID)) {
+          return {
+            content:
+              'Error: escalate_to_stronger is disabled for Squad worker sessions. Use `openchamber_report({ state: "needs-decision", summary: "...", question: "..." })` (or `state: "failed", summary: "..."` if blocked/unrecoverable) instead.',
+          };
+        }
         const reason = typeof input.reason === "string" && input.reason.trim() ? input.reason.trim() : "Executor requested stronger model assistance";
 
         const state = getOrCreateState(sessionID);
@@ -440,6 +561,12 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
           return { content: `Error: return_to_executor is restricted to ${[...targetAgents].join(", ")} sessions.` };
         }
         const sessionID = typeof ctx.sessionID === "string" && ctx.sessionID.trim() ? ctx.sessionID.trim() : "default";
+        if (await resolveSquadWorker(sessionID)) {
+          return {
+            content:
+              'Error: return_to_executor is disabled for Squad worker sessions. Use `openchamber_report({ state: "needs-decision", summary: "...", question: "..." })` (or `state: "failed", summary: "..."` if blocked/unrecoverable) instead.',
+          };
+        }
         const guidance = typeof input.guidance === "string" && input.guidance.trim() ? input.guidance.trim() : "Proceed with repaired approach.";
 
         const state = getOrCreateState(sessionID);
@@ -467,13 +594,29 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
   return {
     tools: [buildEscalateTool(), buildReturnTool()],
 
+    resolveSquadWorker,
+
     getSessionState(sessionID: string): Readonly<EscalationSessionState> | undefined {
       return sessions.get(sessionID);
     },
 
-    getHiddenToolNames(params: { agent?: string | undefined; sessionID?: string | undefined }): Set<string> {
+    getHiddenToolNames(params: {
+      agent?: string | undefined;
+      sessionID?: string | undefined;
+      isSquadWorker?: boolean | undefined;
+    }): Set<string> {
       if (!enabled || !isTargetAgent(params.agent)) {
         return new Set(["escalate_to_stronger", "return_to_executor"]);
+      }
+      if (params.isSquadWorker !== undefined) {
+        if (params.isSquadWorker) {
+          return new Set(["escalate_to_stronger", "return_to_executor"]);
+        }
+      } else if (params.sessionID && options?.isSquadWorker) {
+        // Fail closed while an async lookup is pending so Squad workers never see these tools.
+        if (peekOrStartSquadWorker(params.sessionID) !== false) {
+          return new Set(["escalate_to_stronger", "return_to_executor"]);
+        }
       }
       const state = params.sessionID ? sessions.get(params.sessionID) : undefined;
       return state?.phase === "escalated"
@@ -488,6 +631,7 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
       args?: Record<string, unknown> | undefined;
     }) {
       if (!enabled || !isTargetAgent(context.agent) || !context.sessionID) return;
+      if (squadWorkerCache.get(context.sessionID) === true) return;
       const state = sessions.get(context.sessionID);
       if (!state || !state.blockUntilEscalated) return;
 
@@ -520,12 +664,15 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
       error?: unknown;
       result?: unknown;
     }) {
-      if (!enabled || !isTargetAgent(context.agent) || !context.sessionID) return;
+      if (!enabled || !context.sessionID) return;
       const toolLower = context.tool.toLowerCase();
-      if (READ_ONLY_TOOLS.has(toolLower)) return;
+      if (isReadOnlyToolCall(toolLower, context.args)) return;
+
+      const squadWorker = await resolveSquadWorker(context.sessionID);
+      if (!squadWorker && !isTargetAgent(context.agent)) return;
 
       const state = getOrCreateState(context.sessionID);
-      if (state.phase === "escalated") return;
+      if (!squadWorker && state.phase === "escalated") return;
 
       const failed = isToolFailure(toolLower, context.status, context.result, context.error);
       if (failed) {
@@ -548,7 +695,11 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
 
       if (failed && state.consecutiveFailures >= failureThreshold) {
         const reason = `${state.consecutiveFailures} consecutive execution/verification failures`;
-        await transitionToEscalated(context.sessionID, state, reason, context);
+        if (squadWorker) {
+          nudgeSquadWorker(state, reason, context);
+        } else {
+          await transitionToEscalated(context.sessionID, state, reason, context);
+        }
         return;
       }
 
@@ -557,7 +708,11 @@ export function createEscalationGuard(options?: EscalationGuardOptions) {
         const struggling = await evaluateStruggleWithDecision2(state);
         if (struggling) {
           const reason = "Decision-2 detected execution thrashing or unknown unknowns";
-          await transitionToEscalated(context.sessionID, state, reason, context);
+          if (squadWorker) {
+            nudgeSquadWorker(state, reason, context);
+          } else {
+            await transitionToEscalated(context.sessionID, state, reason, context);
+          }
         }
       }
     },

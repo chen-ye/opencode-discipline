@@ -38,7 +38,7 @@ describe("Agent Registration Black-Box E2E Tests", () => {
     expect(systemMessage).toBeDefined();
     expect(systemMessage.content).toContain("Orchestrator — Lead Orchestration & Execution Agent");
     expect(systemMessage.content).toContain("Intent Gate");
-    expect(systemMessage.content).toContain("6-Section Delegation Prompt Contract");
+    expect(systemMessage.content).toContain("6-section `subagent` prompt contract");
   }, 30_000);
 
   it("Test 2: Planner is registered as primary agent and injects its strategic planning prompt into live session", async () => {
@@ -93,6 +93,32 @@ describe("Agent Registration Black-Box E2E Tests", () => {
     );
     expect(exploreSys).toBeDefined();
     expect(exploreSys.content).toContain("Explore — Codebase Search & Reconnaissance Agent");
+
+    // Verify built-in read-only explore permissions remain intact with empty global permissions
+    const readOnlyHarness = await createRealOpenCodeHarness({
+      opencodeConfig: { permission: {} },
+    });
+    try {
+      const roExploreSession = await readOnlyHarness.createSession({
+        agent: "explore",
+        title: "Explore Read-Only E2E",
+      });
+      readOnlyHarness.mockProvider.enqueueText("Read-only confirmed");
+      await readOnlyHarness.promptSession(roExploreSession.id, "Find middleware files");
+      await fetch(`${readOnlyHarness.url}/api/experimental/session/${roExploreSession.id}/wait`, {
+        method: "POST",
+        headers: { Authorization: readOnlyHarness.authHeader },
+      });
+      const roReqs = readOnlyHarness.mockProvider.getRecordedRequests();
+      expect(roReqs.length).toBeGreaterThan(0);
+      const roTools = ((roReqs[roReqs.length - 1].body as { tools?: Array<{ name?: string; function?: { name?: string } }> }).tools ?? []).map(
+        (t) => t.function?.name ?? t.name
+      );
+      expect(roTools).not.toContain("write");
+      expect(roTools).not.toContain("edit");
+    } finally {
+      await readOnlyHarness.dispose();
+    }
 
     // 2. Architect subagent session
     const architectSession = await harness.createSession({

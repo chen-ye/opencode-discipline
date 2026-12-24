@@ -1,3 +1,5 @@
+import { GuardViolationError } from "../types.js";
+
 export interface CommandSegment {
   segment: string;
   operator: string;
@@ -9,9 +11,33 @@ export interface BashGuardOptions {
 
 export const WRAPPERS = new Set(["sudo", "env", "nohup", "time", "command", "builtin"]);
 
-export function tokenizeCommand(cmd: string): string[] {
-  const tokens: string[] = [];
+const ENV_VALUE_FLAGS = new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]);
+const ENV_COMBINED_VALUE_FLAG_RE = /^-[i0v]+[uCS]$/;
+const SUDO_VALUE_FLAGS = new Set([
+  "-u", "--user",
+  "-g", "--group",
+  "-h", "--host",
+  "-p", "--prompt",
+  "-r", "--role",
+  "-t", "--type",
+  "-C", "--close-from",
+  "-D", "--chdir",
+  "-R", "--chroot",
+  "-T", "--command-timeout",
+  "-U", "--other-user",
+]);
+const SUDO_COMBINED_VALUE_FLAG_RE = /^-[EHnbiskKPABNVvle]+[ughprCDRTU]$/;
+
+interface TokenSpan {
+  value: string;
+  start: number;
+  end: number;
+}
+
+function tokenizeWithSpans(cmd: string): TokenSpan[] {
+  const tokens: TokenSpan[] = [];
   let current = "";
+  let start = -1;
   let inSingleQuote = false;
   let inDoubleQuote = false;
   let escape = false;
@@ -24,30 +50,157 @@ export function tokenizeCommand(cmd: string): string[] {
       continue;
     }
     if (char === "\\" && !inSingleQuote) {
+      if (start === -1) start = i;
       escape = true;
       continue;
     }
     if (char === "'" && !inDoubleQuote) {
+      if (start === -1) start = i;
       inSingleQuote = !inSingleQuote;
       continue;
     }
     if (char === '"' && !inSingleQuote) {
+      if (start === -1) start = i;
       inDoubleQuote = !inDoubleQuote;
       continue;
     }
     if (char && !inSingleQuote && !inDoubleQuote && /\s/.test(char)) {
-      if (current.length > 0) {
-        tokens.push(current);
+      if (start !== -1) {
+        tokens.push({ value: current, start, end: i });
         current = "";
+        start = -1;
       }
       continue;
     }
+    if (start === -1) start = i;
     current += char;
   }
-  if (current.length > 0) {
-    tokens.push(current);
+  if (start !== -1) {
+    tokens.push({ value: current, start, end: cmd.length });
   }
   return tokens;
+}
+
+export function tokenizeCommand(cmd: string): string[] {
+  return tokenizeWithSpans(cmd).map((token) => token.value);
+}
+
+interface ResolvedCommand {
+  cmdIndex: number;
+  envSplitPayloads: string[];
+}
+
+const MAX_ENV_SPLIT_DEPTH = 8;
+
+function resolveCommandSegment(tokens: ReadonlyArray<TokenSpan>): ResolvedCommand {
+  let idx = 0;
+  let activeWrapper: string | null = null;
+  let wrapperEndedOptions = false;
+  const envSplitPayloads: string[] = [];
+
+  while (idx < tokens.length) {
+    const token = tokens[idx]?.value;
+    if (!token) {
+      idx++;
+      continue;
+    }
+    if (
+      /^[a-zA-Z_][a-zA-Z0-9_]*=/.test(token) &&
+      (!activeWrapper || activeWrapper === "env" || activeWrapper === "sudo")
+    ) {
+      idx++;
+      continue;
+    }
+    if (
+      (activeWrapper === "env" ||
+        activeWrapper === "sudo" ||
+        activeWrapper === "command" ||
+        activeWrapper === "time") &&
+      !wrapperEndedOptions &&
+      token === "--"
+    ) {
+      wrapperEndedOptions = true;
+      idx++;
+      continue;
+    }
+    if (activeWrapper === "env" && !wrapperEndedOptions && token === "-") {
+      idx++;
+      continue;
+    }
+    if (activeWrapper === "command" && !wrapperEndedOptions && token.startsWith("-") && token !== "-") {
+      if (/^-[pVv]+$/.test(token)) {
+        if (token.includes("v") || token.includes("V")) {
+          return { cmdIndex: -1, envSplitPayloads };
+        }
+        idx++;
+        continue;
+      }
+      break;
+    }
+    if (activeWrapper === "time" && !wrapperEndedOptions && token === "-p") {
+      idx++;
+      continue;
+    }
+    if (
+      (activeWrapper === "env" || activeWrapper === "sudo") &&
+      !wrapperEndedOptions &&
+      token.startsWith("-") &&
+      token !== "-"
+    ) {
+      if (activeWrapper === "env") {
+        if (token === "-S" || token === "--split-string") {
+          const payload = tokens[idx + 1]?.value;
+          if (payload !== undefined) {
+            envSplitPayloads.push(payload);
+          }
+          idx += 2;
+          continue;
+        }
+        if (token.startsWith("--split-string=")) {
+          envSplitPayloads.push(token.slice("--split-string=".length));
+          idx++;
+          continue;
+        }
+        if (token.startsWith("-S") && token.length > 2) {
+          envSplitPayloads.push(token.slice(2));
+          idx++;
+          continue;
+        }
+        if (ENV_COMBINED_VALUE_FLAG_RE.test(token)) {
+          if (token.endsWith("S")) {
+            const payload = tokens[idx + 1]?.value;
+            if (payload !== undefined) {
+              envSplitPayloads.push(payload);
+            }
+          }
+          idx += 2;
+          continue;
+        }
+        if (ENV_VALUE_FLAGS.has(token)) {
+          idx += 2;
+          continue;
+        }
+      }
+      if (
+        activeWrapper === "sudo" &&
+        (SUDO_VALUE_FLAGS.has(token) || SUDO_COMBINED_VALUE_FLAG_RE.test(token))
+      ) {
+        idx += 2;
+        continue;
+      }
+      idx++;
+      continue;
+    }
+    if (WRAPPERS.has(token)) {
+      activeWrapper = token;
+      wrapperEndedOptions = false;
+      idx++;
+      continue;
+    }
+    break;
+  }
+
+  return { cmdIndex: idx < tokens.length ? idx : -1, envSplitPayloads };
 }
 
 export function splitCommandSegments(commandStr: string): CommandSegment[] {
@@ -97,8 +250,24 @@ export function splitCommandSegments(commandStr: string): CommandSegment[] {
         i++;
         continue;
       }
+      if (
+        char === "&" &&
+        commandStr[i - 1] !== ">" &&
+        commandStr[i - 1] !== "<" &&
+        commandStr[i + 1] !== ">"
+      ) {
+        parts.push({ segment: current, operator: "&" });
+        current = "";
+        continue;
+      }
       if (char === "|" && commandStr[i + 1] === "|") {
         parts.push({ segment: current, operator: "||" });
+        current = "";
+        i++;
+        continue;
+      }
+      if (char === "|" && commandStr[i + 1] === "&") {
+        parts.push({ segment: current, operator: "|&" });
         current = "";
         i++;
         continue;
@@ -116,35 +285,24 @@ export function splitCommandSegments(commandStr: string): CommandSegment[] {
   return parts;
 }
 
-export function replaceCommandToken(segment: string, target: string, replacement: string): string {
-  return segment.replace(new RegExp(`\\b${target}\\b`), replacement);
-}
-
-export function evaluateCommandSegment(segment: string): { segment: string; modified: boolean } {
+export function evaluateCommandSegment(
+  segment: string,
+  depth = 0
+): { segment: string; modified: boolean } {
   let modified = false;
-  const tokens = tokenizeCommand(segment);
-  let idx = 0;
+  const spans = tokenizeWithSpans(segment);
+  const { cmdIndex: idx, envSplitPayloads } = resolveCommandSegment(spans);
 
-  while (idx < tokens.length) {
-    const token = tokens[idx];
-    if (!token) {
-      idx++;
-      continue;
-    }
-    if (/^[a-zA-Z_][a-zA-Z0-9_]*=/.test(token)) {
-      idx++;
-    } else if (WRAPPERS.has(token)) {
-      idx++;
-    } else if (tokens[idx - 1] === "env" && token.startsWith("-")) {
-      idx++;
-    } else {
-      break;
+  if (depth < MAX_ENV_SPLIT_DEPTH) {
+    for (const payload of envSplitPayloads) {
+      evaluateCommandSegment(payload, depth + 1);
     }
   }
 
-  if (idx < tokens.length) {
-    const cmdToken = tokens[idx];
-    const nextToken = tokens[idx + 1];
+  if (idx !== -1) {
+    const cmdSpan = spans[idx]!;
+    const cmdToken = cmdSpan.value;
+    const nextToken = spans[idx + 1]?.value;
 
     const isGitOrDockerRmOrGrep =
       (cmdToken === "git" || cmdToken === "docker") &&
@@ -152,19 +310,19 @@ export function evaluateCommandSegment(segment: string): { segment: string; modi
 
     if (!isGitOrDockerRmOrGrep) {
       if (cmdToken === "rm") {
-        throw new Error("Use 'trash-put' instead of 'rm'.");
+        throw new GuardViolationError("Use 'trash-put' instead of 'rm'.");
       }
       if (cmdToken === "find") {
-        throw new Error("Use 'fd' instead of 'find'.");
+        throw new GuardViolationError("Use 'fd' instead of 'find'.");
       }
       if (cmdToken === "grep") {
-        segment = replaceCommandToken(segment, cmdToken, "ugrep");
+        segment = segment.slice(0, cmdSpan.start) + "ugrep" + segment.slice(cmdSpan.end);
         modified = true;
       } else if (cmdToken === "egrep") {
-        segment = replaceCommandToken(segment, cmdToken, "ugrep -E");
+        segment = segment.slice(0, cmdSpan.start) + "ugrep -E" + segment.slice(cmdSpan.end);
         modified = true;
       } else if (cmdToken === "fgrep") {
-        segment = replaceCommandToken(segment, cmdToken, "ugrep -F");
+        segment = segment.slice(0, cmdSpan.start) + "ugrep -F" + segment.slice(cmdSpan.end);
         modified = true;
       }
     }

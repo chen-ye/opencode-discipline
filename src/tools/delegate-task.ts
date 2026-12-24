@@ -12,30 +12,7 @@ import type {
 import { SUBAGENT_BOUNDARY_RULES, REPORTING_INTEGRITY_SECTION } from "../agents/shared-sections.js";
 
 export const SUBAGENT_CONTRACT_DIRECTIVE = `[SUBAGENT CONTRACT]
-Record non-obvious architectural decisions, discovered codebase patterns, or blockers via \`append_note({ category: "learning" | "decision" | "issue", content })\` (out-of-tree project notepad; works even in read-only subagents) and report key findings concisely in your final reply.
-Do NOT edit \`.omo/notepads/*.md\` files directly or call \`openchamber_knowledge\` / \`openchamber_memory\` directly.
-${SUBAGENT_BOUNDARY_RULES}
-
-${REPORTING_INTEGRITY_SECTION}
-
-`;
-
-export const SUBAGENT_CONTRACT_NO_NOTEPAD_DIRECTIVE = `[SUBAGENT CONTRACT]
-Report key architectural decisions, discovered codebase patterns, and blockers concisely in your final reply so the parent session can persist them.
-Do NOT edit \`.omo/notepads/*.md\` files directly or call \`openchamber_knowledge\` / \`openchamber_memory\` directly.
-${SUBAGENT_BOUNDARY_RULES}
-
-${REPORTING_INTEGRITY_SECTION}
-
-`;
-
-/** @deprecated Kept for legacy opt-in compatibility; default subagent calls inject SUBAGENT_CONTRACT_DIRECTIVE instead. */
-export const SUBAGENT_NOTEPAD_DIRECTIVE = `[SUBAGENT NOTEPAD DIRECTIVE]
-Persist all key architectural decisions, discovered patterns, and blocker issues into the workspace notepad:
-- .omo/notepads/learnings.md
-- .omo/notepads/decisions.md
-- .omo/notepads/issues.md
-Append entries only via Edit. Never overwrite historical records with Write.
+Report key architectural decisions, discovered codebase patterns, and blockers concisely in your final reply.
 ${SUBAGENT_BOUNDARY_RULES}
 
 ${REPORTING_INTEGRITY_SECTION}
@@ -593,10 +570,7 @@ export interface SkillResolutionOptions {
   projectSkillsEnabled?: boolean | undefined;
 }
 
-export interface PrepareSubagentPromptOptions extends SkillResolutionOptions {
-  legacyNotepadDirective?: boolean | undefined;
-  notepadToolsEnabled?: boolean | undefined;
-}
+export type PrepareSubagentPromptOptions = SkillResolutionOptions;
 
 function isTruthyEnvFlag(val: string | undefined): boolean {
   if (!val) return false;
@@ -791,17 +765,8 @@ export function prepareSubagentPrompt(
     finalPrompt = `${contextBlock}${finalPrompt}`;
   }
 
-  if (
-    includeDirective &&
-    !finalPrompt.includes("[SUBAGENT CONTRACT]") &&
-    !finalPrompt.includes("[SUBAGENT NOTEPAD DIRECTIVE]")
-  ) {
-    const directive = promptOptions?.legacyNotepadDirective
-      ? SUBAGENT_NOTEPAD_DIRECTIVE
-      : promptOptions?.notepadToolsEnabled === false
-        ? SUBAGENT_CONTRACT_NO_NOTEPAD_DIRECTIVE
-        : SUBAGENT_CONTRACT_DIRECTIVE;
-    finalPrompt = `${directive}${finalPrompt}`;
+  if (includeDirective && !finalPrompt.includes("[SUBAGENT CONTRACT]")) {
+    finalPrompt = `${SUBAGENT_CONTRACT_DIRECTIVE}${finalPrompt}`;
   }
 
   return { finalPrompt, skillsApplied };
@@ -814,7 +779,6 @@ export interface EnrichSubagentOptions {
   routingConfig?: EffectiveRoutingConfig | undefined;
   homeDir?: string | undefined;
   opencodeConfigDir?: string | undefined;
-  notepadToolsEnabled?: boolean | undefined;
 }
 
 export function enrichSubagentArgs(
@@ -871,7 +835,6 @@ export function enrichSubagentArgs(
       {
         homeDir: options?.homeDir,
         opencodeConfigDir: options?.opencodeConfigDir,
-        notepadToolsEnabled: options?.notepadToolsEnabled,
       }
     );
     args.prompt = finalPrompt;

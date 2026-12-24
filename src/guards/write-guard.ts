@@ -2,6 +2,11 @@ import * as path from "node:path";
 import * as fs from "node:fs";
 import { GuardViolationError, type WriteGuardOptions } from "../types.js";
 
+export interface FileReadSnapshot {
+  mtimeMs: number;
+  size: number;
+}
+
 export interface ToolExecuteContext {
   tool: string;
   sessionID?: string | undefined;
@@ -16,8 +21,24 @@ function extractTargetFilePath(args: Record<string, unknown> | undefined): strin
   return typeof candidate === "string" && candidate.length > 0 ? candidate : undefined;
 }
 
+const IGNORED_STAT_CODES = new Set(["ENOENT", "ENOTDIR", "EACCES", "ELOOP"]);
+
+function statFile(resolvedPath: string): FileReadSnapshot | null {
+  try {
+    const stat = fs.statSync(resolvedPath);
+    return { mtimeMs: stat.mtimeMs, size: stat.size };
+  } catch (err: unknown) {
+    // Missing, unreadable, or symlink-loop paths defer to OpenCode's own error/permission handling.
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code && IGNORED_STAT_CODES.has(code)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 export function createWriteExistingFileGuard(
-  readSet: Set<string>,
+  readSet: Map<string, FileReadSnapshot>,
   options?: WriteGuardOptions & { workspaceRoot?: string | undefined }
 ) {
   const root = options?.workspaceRoot || process.cwd();
@@ -44,13 +65,16 @@ export function createWriteExistingFileGuard(
     return `${normalizeSessionKey(sessionID)}::${resolvedPath}`;
   }
 
-  function hasRead(resolvedPath: string, sessionID?: string): boolean {
-    return readSet.has(makeReadKey(resolvedPath, sessionID));
-  }
-
   function trackRead(filePath: string | undefined, sessionID?: string): void {
     if (!filePath) return;
-    readSet.add(makeReadKey(resolvePath(filePath), sessionID));
+    const resolved = resolvePath(filePath);
+    const key = makeReadKey(resolved, sessionID);
+    const snapshot = statFile(resolved);
+    if (snapshot) {
+      readSet.set(key, snapshot);
+    } else {
+      readSet.delete(key);
+    }
   }
 
   return {
@@ -62,11 +86,6 @@ export function createWriteExistingFileGuard(
       }
 
       const toolLower = context.tool.toLowerCase();
-      if (toolLower === "read") {
-        trackRead(extractTargetFilePath(context.args), context.sessionID);
-        return;
-      }
-
       if (toolLower === "write" || toolLower === "edit") {
         const filePath = extractTargetFilePath(context.args);
         if (!filePath) return;
@@ -80,10 +99,19 @@ export function createWriteExistingFileGuard(
           throw new GuardViolationError(`Safety Violation: Path not in allowed paths: ${filePath}`);
         }
 
-        if (fs.existsSync(resolved) && !hasRead(resolved, context.sessionID)) {
-          throw new GuardViolationError(
-            `Safety Violation: You must call Read before modifying existing file: ${filePath}`
-          );
+        const current = statFile(resolved);
+        if (current) {
+          const snapshot = readSet.get(makeReadKey(resolved, context.sessionID));
+          if (!snapshot) {
+            throw new GuardViolationError(
+              `Safety Violation: You must call Read before modifying existing file: ${filePath}`
+            );
+          }
+          if (current.mtimeMs !== snapshot.mtimeMs || current.size !== snapshot.size) {
+            throw new GuardViolationError(
+              `Safety Violation: File changed since your last Read; you must call Read before modifying existing file: ${filePath}`
+            );
+          }
         }
       }
     },

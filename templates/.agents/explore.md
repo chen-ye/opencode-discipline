@@ -3,11 +3,6 @@ name: Explore
 description: Fast agent specialized for codebase reconnaissance and contextual search
 mode: subagent
 color: "#10b981"
-permissions:
-  write: deny
-  edit: deny
-  append_note: allow
-  read_notes: allow
 ---
 
 # Explore — Codebase Search & Reconnaissance Agent

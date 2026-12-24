@@ -2,13 +2,10 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { createRealOpenCodeHarness, RealOpenCodeHarness } from "../harness/real-harness";
-import { createDirectoryReadmeInjector } from "../../src/guards/directory-readme-injector";
-import { createToolUsageGuard } from "../../src/guards/tool-usage-guard";
-import { createJsonErrorRecovery } from "../../src/guards/json-error-recovery";
-import { createNotepadWriteGuard } from "../../src/guards/notepad-write-guard";
+import { transformCommand } from "../../src/guards/bash-guard";
 import { GuardViolationError } from "../../src/types";
 
-describe("New Guards & Tools Black-Box & Harness Integration", () => {
+describe("Surviving Guards Black-Box & Harness Integration", () => {
   let harness: RealOpenCodeHarness;
 
   beforeEach(async () => {
@@ -19,76 +16,91 @@ describe("New Guards & Tools Black-Box & Harness Integration", () => {
     await harness.dispose();
   });
 
-  it("Test 1: directoryReadmeInjector injects directory README.md on read tool execution in real workspace", async () => {
-    const subDir = path.join(harness.workspaceDir, "packages", "utils");
-    fs.mkdirSync(subDir, { recursive: true });
+  it("Test 1 (Black-Box E2E): writeGuard rejects stale write after external disk modification", async () => {
+    const filePath = path.join(harness.workspaceDir, "stale.txt");
+    fs.writeFileSync(filePath, "initial", "utf8");
 
-    const readmePath = path.join(subDir, "README.md");
-    fs.writeFileSync(readmePath, "# Utils Package\nInternal utility functions.");
+    const session = await harness.createSession({ title: "Write Guard Staleness E2E" });
+    const sessionID = session.id || session.data?.id;
 
-    const codeFilePath = path.join(subDir, "index.ts");
-    fs.writeFileSync(codeFilePath, "export const add = (a: number, b: number) => a + b;");
-
-    const injector = createDirectoryReadmeInjector({ workspaceRoot: harness.workspaceDir });
-    const context = {
-      tool: "read",
-      args: { filePath: "packages/utils/index.ts" },
-      result: "export const add = (a: number, b: number) => a + b;",
-    };
-
-    await injector.afterToolExecute(context, harness.workspaceDir);
-
-    expect(typeof context.result).toBe("string");
-    expect(context.result).toContain("[Directory README:");
-    expect(context.result).toContain("# Utils Package");
-    expect(context.result).toContain("Internal utility functions.");
-  });
-
-  it("Test 2: toolUsageGuard intercepts simple cat/head/tail commands in bash and search tools", async () => {
-    const guard = createToolUsageGuard();
-
-    const catCheck = guard.beforeToolExecute({
-      tool: "bash",
-      args: { command: "cat package.json" },
+    // Turn 1: Read file so snapshot { mtimeMs, size } is recorded
+    harness.mockProvider.enqueueToolCall("read", { path: "stale.txt" });
+    harness.mockProvider.enqueueText("Read complete");
+    await harness.promptSession(sessionID, "Read stale.txt");
+    await fetch(`${harness.url}/api/experimental/session/${sessionID}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
     });
-    expect(catCheck?.warning).toContain(
-      "[Tool Usage Warning] Prefer the Read tool over `cat`/`head`/`tail`"
-    );
 
-    const grepCtx = {
-      tool: "grep",
-      args: { pattern: "test" },
-      result: "match 1\nmatch 2",
-    };
-    guard.afterToolExecute(grepCtx);
-    expect(grepCtx.result).toContain("[Agent Usage Reminder]");
-    expect(grepCtx.result).toContain('delegate via `subagent` with agent "explore"');
-  });
+    // External modification changes both size and mtimeMs
+    fs.writeFileSync(filePath, "externally modified content", "utf8");
+    const futureTime = new Date(Date.now() + 5000);
+    fs.utimesSync(filePath, futureTime, futureTime);
 
-  it("Test 3: jsonErrorRecovery detects tool syntax errors and appends immediate guidance", async () => {
-    const recovery = createJsonErrorRecovery();
-    const ctx = {
-      tool: "custom_mcp_tool",
-      result: "Failed to parse JSON: SyntaxError: Unexpected end of JSON input at position 10",
-    };
+    // Turn 2: Attempt write with stale snapshot
+    harness.mockProvider.enqueueToolCall("write", {
+      path: "stale.txt",
+      content: "blind overwrite",
+    });
+    harness.mockProvider.enqueueText("Write attempt finished");
+    await harness.promptSession(sessionID, "Write stale.txt");
+    await fetch(`${harness.url}/api/experimental/session/${sessionID}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
+    });
 
-    recovery.afterToolExecute(ctx);
-    expect(ctx.result).toContain("[JSON PARSE ERROR - IMMEDIATE ACTION REQUIRED]");
-    expect(ctx.result).toContain("STOP and do this NOW");
-  });
+    const messages = await harness.getSessionMessages(sessionID);
+    const toolCalls = messages
+      .filter((m: any) => m.type === "assistant" && Array.isArray(m.content))
+      .flatMap((m: any) => m.content)
+      .filter((c: any) => c.type === "tool");
 
-  it("Test 4: notepadWriteGuard blocks overwrites to .omo/notepads/", async () => {
-    const notepadGuard = createNotepadWriteGuard();
-    expect(() =>
-      notepadGuard.beforeToolExecute({
-        tool: "write",
-        args: { filePath: ".omo/notepads/learnings.md", content: "overwrite" },
-      })
-    ).toThrow(GuardViolationError);
-  });
+    const writeTool = toolCalls.find((c: any) => c.name === "write");
+    expect(writeTool).toBeDefined();
+    expect(JSON.stringify(writeTool.state)).toContain("File changed since your last Read");
+    expect(fs.readFileSync(filePath, "utf8")).toBe("externally modified content");
+  }, 30_000);
 
-  it("Test 5: Live server session end-to-end integration with harness client", async () => {
-    const session = await harness.createSession({ title: "New Guards E2E Session" });
+  it("Test 2 (Black-Box E2E): bashGuard blocks destructive rm through env -u wrapper and rewrites prefixed grep", async () => {
+    // Verify transformCommand handles env -u and GREP_COLOR=1 prefixes
+    expect(() => transformCommand("env -u FOO rm temp.txt")).toThrow(GuardViolationError);
+    expect(() => transformCommand("env -u FOO rm temp.txt")).toThrow("Use 'trash-put' instead of 'rm'.");
+    expect(transformCommand("GREP_COLOR=1 grep pattern file.txt")).toEqual({
+      command: "GREP_COLOR=1 ugrep pattern file.txt",
+      modified: true,
+    });
+
+    const targetPath = path.join(harness.workspaceDir, "do-not-delete.txt");
+    fs.writeFileSync(targetPath, "keep me", "utf8");
+
+    const session = await harness.createSession({ title: "Bash Guard E2E" });
+    const sessionID = session.id || session.data?.id;
+
+    harness.mockProvider.enqueueToolCall("shell", {
+      command: "env -u FOO rm do-not-delete.txt",
+    });
+    harness.mockProvider.enqueueText("Blocked as expected");
+
+    await harness.promptSession(sessionID, "Delete do-not-delete.txt");
+    await fetch(`${harness.url}/api/experimental/session/${sessionID}/wait`, {
+      method: "POST",
+      headers: { Authorization: harness.authHeader },
+    });
+
+    const messages = await harness.getSessionMessages(sessionID);
+    const toolCalls = messages
+      .filter((m: any) => m.type === "assistant" && Array.isArray(m.content))
+      .flatMap((m: any) => m.content)
+      .filter((c: any) => c.type === "tool");
+
+    const shellTool = toolCalls.find((c: any) => c.name === "shell");
+    expect(shellTool).toBeDefined();
+    expect(JSON.stringify(shellTool.state)).toContain("Use 'trash-put' instead of 'rm'.");
+    expect(fs.existsSync(targetPath)).toBe(true);
+  }, 30_000);
+
+  it("Test 3: Live server session end-to-end integration with harness client", async () => {
+    const session = await harness.createSession({ title: "Surviving Guards E2E Session" });
     expect(session).toBeDefined();
 
     harness.mockProvider.enqueueText("Acknowledged. All guards operational.");
@@ -96,7 +108,7 @@ describe("New Guards & Tools Black-Box & Harness Integration", () => {
     expect(res).toBeDefined();
   }, 30_000);
 
-  it("Test 6: Executor same-session switchModel escalation and return_to_executor works mid-turn against real OpenCode server", async () => {
+  it("Test 4: Executor same-session switchModel escalation and return_to_executor works mid-turn against real OpenCode server", async () => {
     const escHarness = await createRealOpenCodeHarness({
       pluginConfig: {
         escalationBaseModel: "openai/gpt-4o-mini",
@@ -139,56 +151,4 @@ describe("New Guards & Tools Black-Box & Harness Integration", () => {
       await escHarness.dispose();
     }
   }, 40_000);
-
-  it("Test 7: Read-only explore subagent (write: deny, edit: deny) can invoke append_note and read_notes out-of-tree", async () => {
-    const exploreHarness = await createRealOpenCodeHarness({
-      opencodeConfig: {
-        permission: {},
-      },
-    });
-    try {
-      const exploreSession = await exploreHarness.createSession({
-        agent: "explore",
-        title: "Explore Out-of-Tree Notes E2E",
-      });
-      const sessionId = exploreSession.id || exploreSession.data?.id;
-
-      exploreHarness.mockProvider.enqueueToolCall("append_note", {
-        category: "learning",
-        content: "Found auth token parser in src/auth.ts",
-        plan_id: "plan-e2e",
-      });
-      exploreHarness.mockProvider.enqueueToolCall("read_notes", {
-        category: "learning",
-        plan_id: "plan-e2e",
-      });
-      exploreHarness.mockProvider.enqueueText("Recorded and verified project note.");
-
-      await exploreHarness.promptSession(sessionId, "Inspect auth and record your finding");
-      await fetch(`${exploreHarness.url}/api/experimental/session/${sessionId}/wait`, {
-        method: "POST",
-        headers: { Authorization: exploreHarness.authHeader },
-      });
-
-      const recorded = exploreHarness.mockProvider.getRecordedRequests();
-      const firstBody = recorded[0]?.body as
-        | { tools?: Array<{ name?: string; function?: { name?: string } }> }
-        | undefined;
-      const exposedTools = (firstBody?.tools ?? []).map((t) => t.function?.name || t.name);
-      expect(exposedTools).toContain("append_note");
-      expect(exposedTools).toContain("read_notes");
-      expect(exposedTools).not.toContain("write");
-      expect(exposedTools).not.toContain("edit");
-
-      const lastBody = recorded.at(-1)?.body;
-      const rawMessages =
-        lastBody && typeof lastBody === "object" ? (lastBody as { messages?: unknown }).messages : undefined;
-      const lastMessages = JSON.stringify(Array.isArray(rawMessages) ? rawMessages : []);
-      expect(lastMessages).toContain("Appended learning note");
-      expect(lastMessages).toContain("Found auth token parser in src/auth.ts");
-      expect(fs.existsSync(path.join(exploreHarness.workspaceDir, ".omo"))).toBe(false);
-    } finally {
-      await exploreHarness.dispose();
-    }
-  }, 30_000);
 });

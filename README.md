@@ -8,10 +8,10 @@
 
 `opencode-discipline` extends OpenCode v2 and OpenChamber with lifecycle hooks, safety guards, and specialized agent personas. Built on Bun and TypeScript, the architecture is structured into:
 
-- **Pure OpenCode v2 Plugin Core**: Clean `define()` entrypoint (`src/index.ts` & root `index.ts` facade) hooking `v2Ctx.tool.transform`, `v2Ctx.tool.hook("execute.before" | "execute.after")`, `v2Ctx.session.hook("prompt" | "context" | "compaction")`, and `v2Ctx.agent.transform`.
-- **Guards & Truncators**: Per-session Write-Before-Read protection (with self-write tracking and hot-reload persistence), Legacy Append-Only Notepad Guard (soft-deprecated for `.omo/notepads/` compatibility), Bash command guard (`rm`/`find` blocking + `grep` $\rightarrow$ `ugrep` rewrite), Code Mode read-only `fetch()` guard, single-pass 50KB output truncator, role- and session-scoped `toolUsageGuard`, Planner Markdown-only guard, and IntentGate `ulw` keyword detection.
-- **Augmented Native `subagent` & OpenChamber Routing**: 11 self-describing personas ([`Orchestrator`](templates/.agents/orchestrator.md), [`Planner`](templates/.agents/planner.md), [`Executor`](templates/.agents/executor.md), [`Thermos Reviewer`](templates/.agents/thermos-reviewer.md), [`Architect`](templates/.agents/architect.md), [`Explore`](templates/.agents/explore.md), [`Analyst`](templates/.agents/analyst.md), [`Critic`](templates/.agents/critic.md), [`Librarian`](templates/.agents/librarian.md), [`Designer`](templates/.agents/designer.md), [`Reviewer`](templates/.agents/reviewer.md)), single-seam non-destructive augmentation of OpenCode v2's native `subagent` tool backed by OpenChamber's `<dataDir>/routing.json` (`trivial`, `research`, `implement`, `hard` + user custom categories), and out-of-tree working note tools (`append_note` / `read_notes`).
-- **OpenChamber Native Workflows & Knowledge**: First-class routing for `openchamber_knowledge` Plans (`# Title` + `## Steps` live progress tracking) & DAG Todos (`planId`, `dependsOn`, `ready: true`), `openchamber_workflow` (high-fan-out `parallel()` and `pipeline()` runs with `openchamber_workflow_answer` JSON Schema validation and isolated child state), `pr.watch`, `openchamber_secret`, and `openchamber_web`.
+- **Pure OpenCode v2 Plugin Core**: Clean `define()` entrypoint (`src/index.ts` & root `index.ts` facade) hooking `v2Ctx.tool.transform`, `v2Ctx.tool.hook("execute.before" | "execute.after")`, `v2Ctx.session.hook("context")`, and `v2Ctx.agent.transform`.
+- **Lean, Deterministic Guards**: Per-session Write-Before-Read protection with `{ mtimeMs, size }` staleness checks across reused Squad sessions (`src/guards/write-guard.ts`), Bash command guard (`rm`/`find` `GuardViolationError` + wrapper-aware, command-token-scoped `grep`/`egrep`/`fgrep` $\rightarrow$ `ugrep` rewrite + `&` splitting), Code Mode read-only `fetch()` guard, `executor` escalation guard with non-blocking Squad worker nudges, and `detectWaitingForInput` interactive stdin prompt detection for `shell`/`bash`. Post-execution advisories use `src/utils/tool-result-text.ts` without custom truncation—OpenCode `v2.6.7` handles 50KB head-tail truncation natively.
+- **Self-Contained Personas & Augmented Native `subagent`**: 12 self-describing personas loaded via `src/agents/loader.ts` (with `gray-matter` `{}` cache-isolation fix) — [`Orchestrator`](templates/.agents/orchestrator.md), [`Lead`](templates/.agents/lead.md), [`Planner`](templates/.agents/planner.md), [`Executor`](templates/.agents/executor.md), [`Thermos Reviewer`](templates/.agents/thermos-reviewer.md), [`Architect`](templates/.agents/architect.md), [`Explore`](templates/.agents/explore.md), [`Analyst`](templates/.agents/analyst.md), [`Critic`](templates/.agents/critic.md), [`Librarian`](templates/.agents/librarian.md), [`Designer`](templates/.agents/designer.md), [`Reviewer`](templates/.agents/reviewer.md) — plus single-seam augmentation of OpenCode v2's native `subagent` tool backed by OpenChamber's `<dataDir>/routing.json` (`trivial`, `research`, `implement`, `hard` + user custom categories).
+- **OpenChamber Native Squads, Workflows & Knowledge**: 3-tier routing across native `subagent`, **OpenChamber Squads** (`squad.*`), and `openchamber_workflow` (`parallel()` / `pipeline()` with JSON `schema`), alongside `openchamber_knowledge` Plans (`# Title` + `## Steps`) & DAG Todos, `wait.start` (`source: "pr"`), `openchamber_secret`, and `openchamber_web`.
 
 ---
 
@@ -50,11 +50,12 @@ Configure `opencode-discipline` via `.opencode/opencode.json` or `opencode.jsonc
 `opencode-discipline` is designed to shape and guide OpenChamber's native workflow surfaces without parallel plugin reimplementations:
 
 1. **OpenChamber Auto-Routing Categories (`routing.json`)**: Native `subagent` calls resolve `category` (`trivial`, `research`, `implement`, `hard`, or custom categories in `~/.config/openchamber/routing.json`) and specialist agent defaults (`explore`/`librarian` $\rightarrow$ `research`, `architect`/`analyst`/`critic` $\rightarrow$ `hard`, `designer` $\rightarrow$ `visual-design`, `reviewer` $\rightarrow$ `review`, falling back to `hard`) to the user's configured `providerID/modelID#variant` and inject `<Category_Context>`.
-2. **`subagent` vs. `openchamber_workflow` Boundary**:
-   - **Native `subagent`**: Used for 1–4 immediate/heterogeneous tasks, specialist consultations, and tasks requiring conversational `sessionID` continuation.
-   - **`openchamber_workflow`**: Offered for $N \ge 5$ homogeneous fan-out items or multi-stage `pipeline()` runs, passing explicit `opencode-discipline` agents (`explore`, `architect`, `critic`), per-phase models (`models.list`), and JSON `schema` (`openchamber_workflow_answer`) with isolated child state.
+2. **3-Tier Delegation (`subagent` vs. OpenChamber Squads vs. `openchamber_workflow`)**:
+   - **Native `subagent`**: Used for 1–4 immediate/heterogeneous lanes, specialist consultations, and conversational `sessionID` continuation.
+   - **OpenChamber Squads (`tools.openchamber` `squad.*`)**: Used for interdependent multi-role DAGs in a shared checkout needing scheduling (`dependsOn` / `dependencyConditions`), exclusive `resources` locks, rework loops (`verifies` / `maxRework`), `squad.knowledge`, and `squad.message`.
+   - **`openchamber_workflow`**: Offered for $N \ge 5$ homogeneous fan-out items or fixed `pipeline()` runs with per-phase models (`models.list`) and JSON `schema` with isolated child state.
 3. **Plans (`## Steps`), DAG Todos & Goal Mode**: `Planner` authors plans via `openchamber_knowledge` (`kind: "plan"` with `# Title` + `## Steps` and `knowledge.show`), while `Executor` ticks `- [x]` steps via `edit` and advances through `ready: true` DAG todos under OpenChamber's `session-goal` runtime.
-4. **Git Worktrees, Secrets & Browser QA**: Agents use `session.moveToWorktree` (`carry`), `work.name`, `session.link`, `pr.watch`, `openchamber_secret` (`secret.request`), and `openchamber_web` (`browser.*`).
+4. **Git Worktrees, PR Waits, Secrets & Browser QA**: Agents use `session.moveToWorktree` (`carry`), `work.name`, `session.link`, `wait.start` (`source: "pr"`), `openchamber_secret` (`secret.request`), and `openchamber_web` (`browser.*`).
 
 ---
 
@@ -62,19 +63,16 @@ Configure `opencode-discipline` via `.opencode/opencode.json` or `opencode.jsonc
 
 | Feature | Component | Description |
 |---|---|---|
-| **Write-Before-Read Guard** | `src/guards/write-guard.ts` | Per-session read tracking; intercepts file writes/edits, enforces prior read, and tracks files created in the same session. |
-| **Append-Only Notepad Guard (Legacy)** | `src/guards/notepad-write-guard.ts` | Soft-deprecated safety guard: blocks `write` overwrites to legacy `.omo/notepads/` files, enforcing append-only `edit` operations. |
-| **Bash Command Guard** | `src/guards/bash-guard.ts` | Blocks `rm` (use `trash-put`) and `find` (use `fd`), and rewrites `grep`/`egrep`/`fgrep` to `ugrep`. |
+| **Write-Before-Read Guard** | `src/guards/write-guard.ts` | Per-session read tracking with `{ mtimeMs, size }` staleness checks across reused Squad sessions; enforces prior read before modifying existing files, tracks same-session writes, and persists snapshots across hot reload via `Symbol.for("opencode-discipline.readStats")`. |
+| **Bash Command Guard** | `src/guards/bash-guard.ts` | Throws `GuardViolationError` on `rm` (use `trash-put`) and `find` (use `fd`), handles wrapper flags (`env`/`sudo`), rewrites command-token-scoped `grep`/`egrep`/`fgrep` to `ugrep`, and splits chained commands including `&`. |
 | **Code Mode Fetch Guard** | `src/guards/codemode-guard.ts` | Statically verifies that `fetch()` inside Code Mode `execute` scripts is strictly read-only (`GET`/`HEAD` without body). |
-| **50KB Output Truncator** | `src/guards/output-truncator.ts` | Truncates oversized tool outputs once before post-execution advisories are appended. |
-| **Role-Scoped Tool Usage Guard** | `src/guards/tool-usage-guard.ts` | Warns on `cat`/`head`/`tail` in `shell`/`bash` and caps search reminders at 3 per orchestrator session while skipping subagent roles. |
-| **Planner Markdown Guard** | `src/guards/planner-guard.ts` | Strictly restricts Planner agent file modifications to `.md` / `.markdown` files. |
-| **IntentGate `ulw`** | `src/transforms/intent-gate.ts` | Detects ultrawork keywords and injects execution directives in OpenCode v2 `prompt` and `context` hooks. |
-| **Compaction Context Preserver** | `src/transforms/compaction.ts` | Preserves critical discipline directives across OpenCode v2 session compaction events. |
-| **Out-of-Tree Notepad Tools** | `src/tools/notepad-tools.ts` | Serialized `append_note` and `read_notes` tools stored under `<openchamberDataDir>/notepads/` (callable by read-only subagents and surfaced across compaction). |
-| **Same-Session Escalation Guard** | `src/guards/escalation-guard.ts` | Registers `escalate_to_stronger` / `return_to_executor` for `Executor`, auto-escalates via `session.switchModel` on 2-strike failures or `gemini-decision-2` thrashing checks, and falls back to `GuardViolationError` if `switchModel` is unavailable. |
-| **OpenChamber Subagent Routing** | `src/tools/delegate-task.ts` | Boundary-parses OpenChamber `routing.json` & `settings.json`, non-destructively merges `category`/`skills` into native `subagent`, and injects `<Category_Context>` + `SKILL.md` + `[SUBAGENT CONTRACT]`. |
-| **Directory README Injector** | `src/guards/directory-readme-injector.ts` | Injects local `README.md` context when submodules or files are read. |
+| **Escalation Guard** | `src/guards/escalation-guard.ts` | Registers `escalate_to_stronger` / `return_to_executor` for `executor` with Helium↔Carbon `session.switchModel` (falling back to `GuardViolationError` if unavailable); inside OpenChamber Squad workers, runs non-blocking `gemini-decision-2` / 2-strike `openchamber_report` nudges (never `switchModel` or blocking), with read-only `openchamber` action filtering. |
+| **OpenChamber Subagent Routing** | `src/tools/delegate-task.ts` | Boundary-parses OpenChamber `routing.json` & `settings.json`, non-destructively augments native `subagent` with `category`/`skills`, and injects `<Category_Context>` + `SKILL.md` + a clean `[SUBAGENT CONTRACT]` (with no legacy notepad directives or `openchamber_knowledge`/`openchamber_memory` bans). |
+| **Tool Result Text Helper** | `src/utils/tool-result-text.ts` | Small text-transform helper for appending post-execution advisories across string/content-part tool results. Performs no custom truncation (OpenCode `v2.6.7` handles 50KB head-tail truncation natively). |
+| **Interactive Stdin Detector** | `src/index.ts` (`detectWaitingForInput`) | Detects interactive stdin prompts at the tail of `shell`/`bash` output and appends a non-interactive flag warning. |
+| **Markdown Agent Loader** | `src/agents/loader.ts` | Self-contained Markdown + YAML frontmatter loader with `sanitizeFrontmatter` fallback, `{{section:...}}` expansion, and `gray-matter` `{}` cache-isolation fix. |
+| **Planner Markdown-Only Enforcement** | `templates/.agents/planner.md` + `src/index.ts` | Native frontmatter `permissions` (denies `*`, allows `*.md` and `*.markdown`) backed by a 10-line `execute.before` check in `src/index.ts` so global/scoped `opencode.json` allow rules cannot bypass it. |
+| **Explore Built-In Read-Only** | `templates/.agents/explore.md` | Relies on OpenCode's built-in read-only permissions with no redundant frontmatter permission rules. |
 
 ---
 
@@ -95,13 +93,14 @@ Configure `opencode-discipline` via `.opencode/opencode.json` or `opencode.jsonc
 
 ### 2. Specialized Agent Personas (`templates/.agents/`)
 - **Primary Execution & Review Drivers**:
-  - [`orchestrator.md`](templates/.agents/orchestrator.md) — Lead orchestrator and verifier with Intent Gate.
-  - [`planner.md`](templates/.agents/planner.md) — Markdown-only strategic planning and specification consultant.
+  - [`orchestrator.md`](templates/.agents/orchestrator.md) — Slim non-Lead coordinator with Intent Gate and 3-tier routing (`subagent` vs. **OpenChamber Squads** via `squad.*` vs. `openchamber_workflow`).
+  - [`lead.md`](templates/.agents/lead.md) — Primary agent for OpenChamber Lead sessions (`metadata.openchamber.lead`), sharing `intent-gate`, `squad-routing`, `orchestration-invariants`, and `reporting-integrity` sections with `orchestrator.md`.
+  - [`planner.md`](templates/.agents/planner.md) — Strategic planning and specification consultant with native frontmatter `permissions` (plus `execute.before` defense-in-depth in `src/index.ts`) enforcing `.md`/`.markdown`-only edits.
   - [`executor.md`](templates/.agents/executor.md) — Unyielding, low-temperature checklist execution driver.
   - [`thermos-reviewer.md`](templates/.agents/thermos-reviewer.md) — Read-only dual-pass Thermos review orchestrator for OpenChamber handoff and Auto-Review loops.
 - **Specialized Subagents**:
   - [`architect.md`](templates/.agents/architect.md) — Read-only high-reasoning consultant for complex architecture, state invariants, and hard bugs.
-  - [`explore.md`](templates/.agents/explore.md) — Read-only contextual codebase grep for repository structure and pattern mapping.
+  - [`explore.md`](templates/.agents/explore.md) — Contextual codebase grep relying on OpenCode's built-in read-only permissions (no redundant frontmatter rules).
   - [`analyst.md`](templates/.agents/analyst.md) — Pre-planning ambiguity and intent discovery probe.
   - [`critic.md`](templates/.agents/critic.md) — Adversarial plan critic verifying task executability and ground-truth disk references.
   - [`librarian.md`](templates/.agents/librarian.md) — External reference grep for documentation, versioned APIs, and GitHub permalinks.
